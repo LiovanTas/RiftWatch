@@ -1,0 +1,11 @@
+# High-elo decision worker
+
+Start-RiftWatch-Decision-Training.cmd installs the decision update plus the earlier match-review changes if needed. It uses the existing virtual environment, leaves Docker and the ranked collector alone and starts a single below-normal-priority worker. Restart the web server to see the new comparison in the High Elo Comparison tab. Stop-RiftWatch-Decision-Training.cmd asks the worker to exit after its current game or role fit. Start it again after a reboot.
+
+The worker reads the local database configured in .env. It makes no Riot or YouTube API calls. It checks hourly for ranked solo games at least 15 minutes long found through a Challenger or Grandmaster player. This describes the source of a match, not the rank of all ten participants. The worker uses the latest 5,000 eligible games. It needs at least 1,000 for the first run and 250 new match IDs to start another. Data extraction drops decision minutes without a complete three-minute outcome window. The most recent 20% of games are reserved for evaluation, keeping each game on one side of the split.
+
+Find progress under out/decision-worker/status.json and the last complete version in latest.json. Each version has a report.json, five role models and their metric files. Compare losses across patches in the holdout. A review flag requires at least 50 matches per patch and an increase in mean game log loss of at least 0.02 with an approximate 95% interval excluding zero. These flags warrant inspection. Changes in which games were collected can also affect scores.
+
+The decision classifier learns next-minute actions from high-elo examples. Sequence features use one- and three-minute changes and exponentially weighted previous actions. Outcome regressions estimate what typically followed a given action. The comparison appears when both actions have estimated choice probabilities of at least 10%. Unobserved factors can affect both the decision and its outcome. Use the estimates to review plays, not as evidence that another action would have changed the result.
+
+Candidate versions stay separate from the deployed models. Training does not switch the live site, delete previous candidates or publish data. Temporary batches are cleaned up after the run. Check disk space periodically as versions accumulate.

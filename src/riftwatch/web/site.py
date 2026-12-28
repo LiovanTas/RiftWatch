@@ -275,7 +275,9 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
         from riftwatch.winprob import validate
 
         models_dir = services.settings.models_dir
+        from riftwatch.web.model_report import installed
         return render("swing_method.html", nav="swing", m=winprob.metrics(models_dir),
+                      decision_report=installed(models_dir),
                       v=validate.load(models_dir), c=choice_values.summary(models_dir))
 
     @app.get("/swing", response_class=HTMLResponse)

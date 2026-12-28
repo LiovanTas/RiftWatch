@@ -579,10 +579,12 @@ def context_view(weights: dict[str, float] | None) -> list[dict] | None:
         return None
     from riftwatch.winprob.state import CLASSES, ITEM_FLAG_NAMES, ITEM_FLAGS
 
-    def row(key: str, label: str) -> dict | None:
+    def row(key: str, label: str, floor: bool = False) -> dict | None:
         if key not in weights:
             return None
         v = weights[key]
+        if floor and v == 0:        # from wp5 these can't go negative (model.RISING)
+            label += " (held at zero, so a take never counts against the taker)"
         return {"label": label, "value": round(v, 3), "pts": round(25 * v, 1)}
     items = [row("items_diff", "One more finished item than the enemy (beyond its gold)")]
     items += [row(f"{f}_diff", f"...if it gives {ITEM_FLAG_NAMES[f]}, compared with an average item")
@@ -598,8 +600,8 @@ def context_view(weights: dict[str, float] | None) -> list[dict] | None:
             for c in CLASSES]
     momentum = [row("gold_moved (late)", "Gold lead gained in the last 2 minutes, per 1,000"),
                 row("xp_moved (late)", "XP lead gained in the last 2 minutes, per 1,000"),
-                row("kills_moved (late)", "Kill lead gained in the last 3 minutes, per kill"),
-                row("towers_moved (late)", "Towers gained in the last 3 minutes, per tower")]
+                row("kills_moved (late)", "Kill lead gained in the last 3 minutes, per kill", floor=True),
+                row("towers_moved (late)", "Towers gained in the last 3 minutes, per tower", floor=True)]
     groups = [("Items", items), ("Items against the enemy team", matchups),
               ("Team classes", early), ("How classes scale", late),
               ("Momentum, from minute 20 (fully from 30)", momentum)]

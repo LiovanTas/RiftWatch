@@ -55,7 +55,7 @@ def _features(df, exclude: tuple[str, ...] = ()) -> list[str]:
             if c.startswith("f_") and not any(c[2:].startswith(x) for x in exclude)]
 
 
-def _matrix(df, features: list[str], champions: list[int], decisions: list[str] | None = None):
+def _matrix(df, features: list[str], champions: list[int], decisions: list[str] | None = None, *, signed=False):
     """Feature matrix: situation features, champion as a category index, and (for the
     outcome models) the decision as a category index."""
     champ_index = {c: i for i, c in enumerate(champions)}
@@ -65,7 +65,11 @@ def _matrix(df, features: list[str], champions: list[int], decisions: list[str] 
         dec_index = {d: i for i, d in enumerate(decisions)}
         cols.append(df[DECISION].map(dec_index).to_numpy(dtype=float)[:, None])
     x = np.hstack(cols)
-    x[x == -1] = np.nan     # unseen champion: let the trees route it as missing
+    # Legacy models treated a real -1 deficit as missing. Preserve their input mapping.
+    if signed:
+        x[x[:, len(features)] == -1, len(features)] = np.nan
+    else:
+        x[x == -1] = np.nan
     return x
 
 
@@ -74,27 +78,42 @@ def _categorical_mask(n_features: int, extra: int) -> list[bool]:
 
 
 def train(dataset: Path, *, test_fraction: float = 0.2, seed: int = 7,
-          exclude: tuple[str, ...] = ()) -> Trained:
+          exclude: tuple[str, ...] = (), history: bool = False,
+          chronological: bool = False, reference: Trained | None = None) -> Trained:
     import pandas as pd
     from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
-    from sklearn.metrics import log_loss, mean_absolute_error, roc_auc_score
+    from sklearn.metrics import log_loss, mean_absolute_error, roc_auc_score, f1_score
     from sklearn.model_selection import GroupShuffleSplit
 
     df = pd.read_parquet(dataset)
+    if history:
+        from riftwatch.ml.history import enrich
+        df = enrich(df)
     role = str(df["role"].iloc[0]) if "role" in df.columns and len(df) else dataset.stem
     features = _features(df, exclude)
-    decisions = sorted(df[DECISION].unique())
-    champions = sorted(df["champion_id"].unique().tolist())
+    if chronological:
+        # Never split a game, even if two games start at the same time.
+        if df["game_start"].isna().any() or df.groupby("match_id").game_start.nunique().max() != 1:
+            raise ValueError("Missing or inconsistent game start")
+        df = df.sort_values("game_start", kind="stable")
+        starts = df.drop_duplicates("match_id").game_start
+        cutoff = starts.iloc[int(len(starts) * (1 - test_fraction))]
+        tr, te = df[df.game_start < cutoff], df[df.game_start >= cutoff]
+        if tr.empty or te.empty:
+            raise ValueError("No chronological holdout available")
+    else:
+        split = GroupShuffleSplit(n_splits=1, test_size=test_fraction, random_state=seed)
+        train_idx, test_idx = next(split.split(df, groups=df["match_id"]))
+        tr, te = df.iloc[train_idx], df.iloc[test_idx]
+    decisions = sorted(tr[DECISION].unique())
+    if set(te[DECISION]) - set(decisions):
+        raise ValueError("Unseen decision in holdout")
+    champions = sorted(tr["champion_id"].unique().tolist())
     if len(champions) > 250:
-        # HistGradientBoosting caps categories at 255; keep the most common champions.
-        champions = df["champion_id"].value_counts().index[:250].tolist()
-
-    split = GroupShuffleSplit(n_splits=1, test_size=test_fraction, random_state=seed)
-    train_idx, test_idx = next(split.split(df, groups=df["match_id"]))
-    tr, te = df.iloc[train_idx], df.iloc[test_idx]
+        champions = tr["champion_id"].value_counts().index[:250].tolist()
 
     # -- decision model ------------------------------------------------------------------
-    x_tr, x_te = _matrix(tr, features, champions), _matrix(te, features, champions)
+    x_tr, x_te = _matrix(tr, features, champions, signed=history), _matrix(te, features, champions, signed=history)
     y_tr, y_te = tr[DECISION].to_numpy(), te[DECISION].to_numpy()
     started = time.perf_counter()
     decision_model = HistGradientBoostingClassifier(
@@ -119,6 +138,7 @@ def train(dataset: Path, *, test_fraction: float = 0.2, seed: int = 7,
         pred_c = top[:, 0] == i
         true_c = y_idx == i
         per_class[c] = {
+            "examples": int(true_c.sum()), "predictions": int(pred_c.sum()),
             "share": round(float(true_c.mean()), 3),
             "precision": round(float((pred_c & true_c).sum() / max(pred_c.sum(), 1)), 3),
             "recall": round(float((pred_c & true_c).sum() / max(true_c.sum(), 1)), 3),
@@ -128,6 +148,7 @@ def train(dataset: Path, *, test_fraction: float = 0.2, seed: int = 7,
         "first_minute": int(df["minute"].min()), "last_minute": int(df["minute"].max()),
         "train_games": int(tr["match_id"].nunique()), "test_games": int(te["match_id"].nunique()),
         "decision": {
+            "macro_f1": round(float(f1_score(y_idx, top[:, 0], average="macro", zero_division=0)), 4),
             "accuracy": round(accuracy, 3), "top2_accuracy": round(top2, 3),
             "log_loss": round(float(log_loss(y_te, proba, labels=classes)), 3),
             "baseline_majority_accuracy": round(float(np.mean(y_te == majority)), 3),
@@ -137,9 +158,19 @@ def train(dataset: Path, *, test_fraction: float = 0.2, seed: int = 7,
         "outcomes": {},
     }
 
+    if chronological:
+        from riftwatch.ml.monitor import report
+        metrics["holdout_from"] = str(cutoff)
+        if history:
+            from riftwatch.ml.monitor import paired_decisions
+            metrics["comparison"] = paired_decisions(reference, role, te, cutoff,
+                                                       pd.DataFrame(proba, columns=classes))
+        losses = -np.log(proba[np.arange(len(te)), y_idx].clip(1e-12, 1))
+        metrics["patch_monitor"] = report(te.match_id, te.patch.fillna("unknown"), losses)
+
     # -- outcome models ------------------------------------------------------------------
-    xo_tr = _matrix(tr, features, champions, decisions)
-    xo_te = _matrix(te, features, champions, decisions)
+    xo_tr = _matrix(tr, features, champions, decisions, signed=history)
+    xo_te = _matrix(te, features, champions, decisions, signed=history)
     outcome_models = {}
     for name, kind in OUTCOMES.items():
         if f"o_{name}" not in df.columns:
@@ -173,6 +204,7 @@ def train(dataset: Path, *, test_fraction: float = 0.2, seed: int = 7,
         outcome_models[name] = model
 
     metrics["role"] = role
+    metrics["history"] = history
     return Trained(role, decision_model, outcome_models, features, decisions, champions, metrics)
 
 

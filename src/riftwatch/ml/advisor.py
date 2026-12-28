@@ -190,14 +190,18 @@ class Advisor:
         from riftwatch.ml.train import _matrix
 
         rows = pd.DataFrame([e.row() for e in minutes])
+        history = (getattr(trained, "metrics", {}) or {}).get("history", False)
+        if history:
+            from riftwatch.ml.history import enrich
+            rows = enrich(rows)
         for col in trained.features:
             if col not in rows.columns:
                 rows[col] = np.nan
-        shares = trained.decision_model.predict_proba(_matrix(rows, trained.features, trained.champions))
+        shares = trained.decision_model.predict_proba(_matrix(rows, trained.features, trained.champions, signed=history))
         classes = list(trained.decision_model.classes_)
         decisions = trained.decisions
         what_if = pd.concat([rows.assign(decision=d) for d in decisions], ignore_index=True)
-        xo = _matrix(what_if, trained.features, trained.champions, decisions)
+        xo = _matrix(what_if, trained.features, trained.champions, decisions, signed=history)
         om = trained.outcome_models
         n = len(minutes)
         objective = om["team_objective"].predict_proba(xo)[:, 1].reshape(len(decisions), n)

@@ -212,6 +212,18 @@ def _reasons(best: str, did: str, c: dict[str, Any]) -> list[str]:
     return out[:3]
 
 
+def compare_actions(ranked, did):
+    """Only compare actions with at least 10% predicted support in this situation."""
+    if not did or did.decision == "other" or did.share < .10:
+        return []
+    alternative = next((o for o in ranked if o.decision not in (did.decision, "other")
+                        and o.share >= .10), None)
+    if alternative is None:
+        return []
+    return [{"label": OPTION.get(o.decision, o.decision), "objective": round(100 * o.objective),
+             "death": round(100 * o.death), "gold": round(o.gold)} for o in (did, alternative)]
+
+
 def map_state(conn: psycopg.Connection, gd: GameData, advisor, match_id: str,
               puuid: str) -> dict[str, Any] | None:
     """Everything the High Elo Comparison tab draws for one player's game, or None when the
