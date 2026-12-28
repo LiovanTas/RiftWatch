@@ -1,0 +1,70 @@
+{% set r = riftscore %}
+<section class="panel rs" aria-label="RiftScore">
+  <div class="panel-head"><span>RiftScore</span><span class="muted small">Last {{ r.count }} rated solo games</span></div>
+  <div class="panel-body">
+    <div class="rs-grid">
+    <div>
+    <div class="rs-summary">
+      <div class="rs-score"><strong>{{ r.score }}</strong><span> / 100</span>
+        {% if r.style %}<b>{{ r.style }}</b>{% endif %}
+      </div>
+      <div class="rs-bars">
+        {% for label, value in r.components %}
+        <div><span>{{ label }}</span><i><i style="width:{{ value }}%"></i></i><b>{{ value }}</b></div>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="rs-context">
+      <span>Role stats <b>{{ r.base }}/100</b></span>
+      <span>Impact available <b>{{ r.impact_count }}/{{ r.count }}</b></span>
+      {% if r.spread is not none %}<span>Score spread <b>{{ r.spread }} pts</b></span>{% endif %}
+    </div>
+    </div>
+    <div class="rs-series">
+      <div class="rs-head"><b>Recent form</b><select aria-label="RiftScore date range">
+        <option value="all">Last {{ r.count }} games</option><option value="7">Last 7 days</option><option value="14">Last 14 days</option>
+      </select></div>
+      <div class="rs-plot">{% for p in r.points %}
+        <button type="button" data-age="{{ p.age }}" data-role="{{ p.role }}" data-stats='{{ p.metrics|tojson }}'
+          {% if p.match %}data-game="/games/{{ p.match|urlencode }}{% if review_as %}?as={{ review_as|urlencode }}{% endif %}"{% endif %} data-breakdown="Role stats {{ p.base }} &middot; {% if p.impact is not none %}Impact {{ p.impact }} (20% weight){% else %}Stats only{% endif %}" aria-pressed="{{ 'true' if loop.last else 'false' }}" aria-label="{{ p.date }} &middot; {{ p.name }} &middot; {{ p.result }} &middot; {{ p.score }}/100"><i style="height:{{ [p.score,3]|max }}%"></i></button>
+      {% endfor %}</div>
+      {% set p = r.points[-1] %}<output>{{ p.date }} &middot; {{ p.name }} &middot; {{ p.result }} &middot; {{ p.score }}/100</output>
+      <div class="rs-breakdown muted small"></div>
+      <div class="rs-actions">
+        <button class="rs-pin" type="button" aria-pressed="false">Compare games</button>
+        <a class="rs-review" hidden>Review game &rarr;</a>
+      </div>
+      <div class="rs-compare" aria-live="polite" hidden></div>
+    </div>
+    </div>
+    {% if r.week is not none %}<p><b>Last 7 days</b> &middot; {{ r.week }}/100 across {{ r.week_count }} recent games{% if r.last is not none %}, compared with {{ r.last }} in the previous seven days{% endif %}.</p>{% endif %}
+    {% if r.next %}<p>Against <b>{{ r.next.tier }}</b> players in the same roles, these performances score <b>{{ r.next.score }}/100</b>.</p>{% endif %}
+    <p class="rs-focus"><b>Practise {{ r.focus|lower }}</b> &middot; {{ r.practice }}</p>
+    {% set dev = r.review %}
+    {% if dev.skills or dev.pool or dev.loss_score is not none %}
+    <details class="rw-week"><summary>Weekly progress and champion pool</summary>
+      {% if dev.skills %}
+      <h3>{{ dev.role }} &middot; last 7 days vs previous 7</h3>
+      <table><thead><tr><th>Skill</th><th>Before</th><th>Now</th><th>Change</th></tr></thead><tbody>
+      {% for s in dev.skills %}<tr><th>{{ s.label }}</th><td>{{ s.prior }} <small>({{ s.prev }})</small></td>
+        <td>{{ s.score }} <small>({{ s.n }})</small></td><td>{{ '%+d'|format(s.delta) }}</td></tr>{% endfor %}
+      </tbody></table>
+      <p>Higher is better. Game counts are in parentheses. Each week needs five rated games per skill in this role.</p>
+      {% endif %}
+      {% if dev.loss_score is not none %}<p>Across your {{ dev.loss_count }} recent losses in all selected roles, your average RiftScore was <b>{{ dev.loss_score }}/100</b>.</p>{% endif %}
+      {% if dev.pool %}
+      <h3>Your {{ dev.role|lower }} pool &middot; last 60 days</h3>
+      {% for c in dev.pool %}<p><b>{{ loop.index }}. {{ c.name }}</b> &middot; {{ c.wins }}W {{ c.games - c.wins }}L &middot; adjusted stats {{ c.score }}/100 &middot; adjusted win rate {{ c.adjusted_wr }}%</p>{% endfor %}
+      <p>Ranked by role stats (60%) and win rate (40%). Both estimates include 12 neutral games to limit small samples. At least eight actual games required.</p>
+      {% endif %}
+      <p>Based on up to 200 recent rated solo games matching your champion filter.</p>
+    </details>
+    {% endif %}
+    <details><summary>How RiftScore works</summary>
+      <p>Each stat is compared with {{ r.tiers }} players in your role. A typical result scores 50. The bars average scores scaled around the role median. Fewer deaths score higher. Support excludes farm.</p>
+      <p>Stats are weighted by role. When a complete team estimate is available, role stats count for 80% and impact for 20%. Impact compares estimated swings in win chance with your team average, excluding draft. Otherwise role stats count for the full score. Spread is the standard deviation of recent scores.</p>
+      <p> In {{ r.adjusted }} of {{ r.count }} games, champion and role benchmarks across all ranks contribute 25% of each stat. We require 150 samples per benchmark and use all ranks when rank data is sparse.</p>
+      <p>Only solo queue games longer than 15 minutes count. Weekly averages use up to 200 recent games and require three games per week. Scores describe past performances and do not predict promotion.</p>
+    </details>
+  </div>
+</section>

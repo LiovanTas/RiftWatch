@@ -90,3 +90,15 @@
   </div>
 </div>
 {%- endmacro %}
+
+
+{% macro match_honours(tags) -%}
+{% if tags %}<span class="match-honours">{% for tag in tags %}
+  <button type="button" class="match-honour" aria-expanded="false" data-reason="{{ tag.why }}">{{ tag.label }}</button>
+{% endfor %}<span class="honour-reason" role="status" hidden></span></span>{% endif %}
+{%- endmacro %}
+
+{% macro score_award(p) -%}
+<button class="badge {{ p.badge|lower }} score-award" type="button" aria-haspopup="dialog"
+        data-score="{{ p.score }}" data-award="{{ p.badge }}" aria-label="Why {{ p.badge }}?">{{ p.badge }}</button>
+{%- endmacro %}

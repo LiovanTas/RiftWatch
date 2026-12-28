@@ -72,7 +72,7 @@ def season_recap(conn: psycopg.Connection, gd: GameData, puuid: str, region: str
         mine = scores[g["participant_id"]]
         scored.append((mine, g))
         same = [p for p in players if p["win"] == g["win"]]
-        if max(same, key=lambda p: scores[p["participant_id"]])["participant_id"] == g["participant_id"]:
+        if max(same, key=lambda p: (scores[p["participant_id"]], -p["participant_id"]))["participant_id"] == g["participant_id"]:
             mvp += g["win"]
             ace += not g["win"]
 

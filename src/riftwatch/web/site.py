@@ -673,6 +673,10 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
                     ctx["plan"] = improvement_plan.build(conn, gd, puuid, win_model, swing_norms(),
                                                          f"{region}/{riot_id}", request.query_params.get("plan"))
                     ctx["tilt"] = views.tilt(conn, puuid)
+                    if queue in ("all", "solo"):
+                        from riftwatch.web import riftscore
+                        ctx["riftscore"] = riftscore.build(conn, gd, puuid, views.player_tier(conn, puuid),
+                                                         picked.id if picked else None, win_model=win_model)
                     if ctx["summary"]:
                         ctx["focus"] = views.focus(rows, ctx["summary"]["patterns"], insights.baselines(conn),
                                                    views.player_tier(conn, puuid))

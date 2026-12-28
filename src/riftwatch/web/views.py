@@ -17,6 +17,8 @@ from urllib.parse import quote
 import psycopg
 from psycopg.rows import dict_row
 
+from riftwatch.web.honours import honours, timeline_tags
+
 from riftwatch.riot.api import QUEUE_NAMES
 from riftwatch.web import insights
 from riftwatch.web.gamedata import POSITIONS, GameData
@@ -204,12 +206,9 @@ def match_rows(conn: psycopg.Connection, gd: GameData, puuid: str, region: str,
         sw = game_sw.get("players", {}).get(str(m["participant_id"]))
         scores = _scores(players)
         me = _player_view(m, gd, region)
-        winners = [p for p in players if p["win"]]
-        losers = [p for p in players if not p["win"]]
-        mvp = max(winners, key=lambda p: scores[p["participant_id"]], default=None)
-        ace = max(losers, key=lambda p: scores[p["participant_id"]], default=None)
-        badge = ("MVP" if mvp and mvp["participant_id"] == m["participant_id"] else
-                 "ACE" if ace and ace["participant_id"] == m["participant_id"] else None)
+        badge, tags = honours(players, scores)[m["participant_id"]]
+        tags = timeline_tags(m, tags, leads.get(m["match_id"], {}),
+                             _team_lead(team15.get(m["match_id"]), m["team_id"]), sw)
         rank_in_game = sorted(scores.values(), reverse=True).index(scores[m["participant_id"]]) + 1
         teams = {100: [], 200: []}
         for p in players:
@@ -227,7 +226,7 @@ def match_rows(conn: psycopg.Connection, gd: GameData, puuid: str, region: str,
             "when": ago(m["game_start"]), "date": m["game_start"].strftime("%b %d, %Y %H:%M UTC"),
             "duration": clock(m["duration_s"]), "result": result,
             "result_key": "remake" if m["remake"] else ("win" if m["win"] else "loss"),
-            "score": scores[m["participant_id"]], "badge": badge, "rank_in_game": rank_in_game,
+            "score": scores[m["participant_id"]], "badge": badge, "honours": tags, "rank_in_game": rank_in_game,
             "blue": teams.get(100, []), "red": teams.get(200, []),
             "patch": m["patch"], "day": day_label(m["game_start"]),
             "minutes": m["duration_s"] / 60,
@@ -607,10 +606,7 @@ def match_detail(conn: psycopg.Connection, gd: GameData, match_id: str, puuid: s
         bans[team_id].append({"icon": gd.champion_icon(champion_id),
                               "name": gd.champion(champion_id).name})
     scores = _scores(players)
-    winners = [p for p in players if p["win"]]
-    losers = [p for p in players if not p["win"]]
-    mvp = max(winners, key=lambda p: scores[p["participant_id"]], default=None)
-    ace = max(losers, key=lambda p: scores[p["participant_id"]], default=None)
+    awards = honours(players, scores)
     # Each team's damage by type and crowd control, for the damage profile.
     profile = []
     for team_id, physical, magic, true_dmg, cc in conn.execute(
@@ -637,7 +633,7 @@ def match_detail(conn: psycopg.Connection, gd: GameData, match_id: str, puuid: s
         for p in members:
             v = _player_view(p, gd, region)
             v["score"] = scores[p["participant_id"]]
-            v["badge"] = ("MVP" if mvp and mvp is p else "ACE" if ace and ace is p else None)
+            v["badge"], v["honours"] = awards[p["participant_id"]]
             v["damage_pct"] = round(100 * p["damage"] / top_damage)
             v["taken_pct"] = round(100 * p["damage_taken"] / top_taken)
             v["me"] = p["puuid"] == puuid
@@ -666,6 +662,17 @@ def match_detail(conn: psycopg.Connection, gd: GameData, match_id: str, puuid: s
             for v, p in zip(t["players"], [p for p in players if p["team_id"] == t["id"]], strict=True):
                 got = sw["players"].get(str(p["participant_id"]))
                 v["swing"], v["swing_parts"] = (got["total"], swingview.tooltip(got, keys)) if got else (None, None)
+    raw_by_id = {p["participant_id"]: p for p in players}
+    by_role = {(p["team_id"],p["position"]): p["participant_id"] for p in players if p["position"]}
+    for side in teams:
+        diff = (gold[15]["diff"] * (1 if side["id"] == 100 else -1)) if len(gold) > 15 else None
+        for v in side["players"]:
+            pid = v["participant_id"]
+            opponent = by_role.get((300-side["id"], v["position"]))
+            leads = insights.lane_leads(timeline[0] if timeline else None, pid, opponent)
+            got = (sw or {}).get("players", {}).get(str(pid))
+            raw_player = raw_by_id[pid]
+            v["honours"] = timeline_tags(raw_player, v["honours"], leads, diff, got)
     notes = None
     if me is not None:
         tier = player_tier(conn, me["puuid"])

@@ -62,10 +62,11 @@ def baselines(conn: psycopg.Connection) -> dict[tuple[str, str], dict[str, tuple
     cols = ", ".join(f"percentile_cont(ARRAY[{LOW}, 0.5, {HIGH}]) WITHIN GROUP (ORDER BY {sql}) {name}"
                      for name, sql in METRICS.items())
     rows = conn.execute(f"""
-        SELECT coalesce(s.tier_bucket, 'ALL'), b.position, count(*), {cols}
+        SELECT CASE WHEN grouping(b.champion_id)=0 THEN 'champ:' || b.champion_id::text
+                    ELSE coalesce(s.tier_bucket, 'ALL') END, b.position, count(*), {cols}
           FROM participant_builds b JOIN match_samples s USING (match_id)
          WHERE b.queue_id = 420 AND NOT b.remake AND b.duration_s > 900 AND b.position <> ''
-         GROUP BY GROUPING SETS ((s.tier_bucket, b.position), (b.position))""").fetchall()
+         GROUP BY GROUPING SETS ((s.tier_bucket, b.position), (b.position), (b.champion_id, b.position))""").fetchall()
     out: dict[tuple[str, str], dict[str, tuple[float, ...]]] = {}
     for tier, position, n, *quantiles in rows:
         out[(tier, position)] = {name: (*q, n) for name, q in zip(METRICS, quantiles, strict=True)}

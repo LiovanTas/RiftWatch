@@ -1,4 +1,4 @@
-{% from "_macros.html" import item_slot, spell_slot, rune_slot %}
+{% from "_macros.html" import score_award, match_honours, item_slot, spell_slot, rune_slot %}
 <div class="detail-root">
   <div class="d-tabs">
     <button class="on" type="button" data-pane="overview">Overview</button>
@@ -53,8 +53,8 @@
           <div class="sr">{{ spell_slot(p.spells[0]) }}{{ rune_slot(p.keystone) }}{{ spell_slot(p.spells[1]) }}{{ rune_slot(p.sub_style) }}</div>
         </div></td>
         <td>{% if p.url and not p.me %}<a class="b-name" href="{{ p.url }}">{{ p.name }}</a>{% else %}<span class="b-name">{{ p.name }}</span>{% endif %}
-          <span class="muted small">{{ p.position_name }}</span></td>
-        <td>{% if p.badge %}<span class="badge {{ p.badge|lower }}">{{ p.badge }}</span>{% else %}<b>{{ p.score }}</b>{% endif %}</td>
+          <span class="muted small">{{ p.position_name }}</span>{{ match_honours(p.honours) }}</td>
+        <td>{% if p.badge %}{{ score_award(p) }}{% else %}<b>{{ p.score }}</b>{% endif %}</td>
         {% if d.swing %}<td class="sw-cell {{ 'up' if (p.swing or 0) >= 0 else 'down' }}"{% if p.swing is not none %} data-tip="Swing {{ '%+.1f'|format(p.swing) }}&#10;{{ p.swing_parts }}"{% endif %}>{{ '%+.1f'|format(p.swing) if p.swing is not none else '-' }}</td>{% endif %}
         <td><b>{{ p.kills }}/{{ p.deaths }}/{{ p.assists }}</b> <span class="muted">({{ p.kp }}%)</span><div class="muted small">{{ p.kda }}{% if p.kda != 'Perfect' %}:1{% endif %}</div></td>
         <td class="dmg">{{ '{:,}'.format(p.damage) }}<div class="bar"><i style="width:{{ p.damage_pct }}%"></i></div></td>

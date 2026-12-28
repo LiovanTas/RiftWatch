@@ -102,6 +102,7 @@
   </div>
 
 {% elif tab == 'overview' %}
+  {% if riftscore %}{% include "_riftscore.html" %}{% endif %}
   <div class="profile-grid" style="padding-top:20px">
     <div>
       {% if summary %}
