@@ -1,0 +1,41 @@
+  <div class="win-wrap" data-win="{{ sw.data }}">
+    {{ sw.chart|safe }}
+    <i class="gold-cursor" hidden></i>
+    <div class="gold-tip" hidden></div>
+  </div>
+  {% if sw.chart and sw.end_s %}
+  <div class="win-review">
+    <div class="win-controls">
+      <output>Move through the game</output>
+      <input type="range" aria-label="Game time in seconds" min="0" max="{{ sw.end_s }}" step="1" value="0">
+    </div>
+    {% if sw.plays %}
+    <div class="play-review">
+      <div class="play-select">
+        <label>Key play
+          <select aria-label="Key play">
+            {% for play in sw.plays %}
+            <option value="{{ play.t|int }}" data-turn="{{ 1 if play.turn else 0 }}" data-before="{{ play.before }}" data-after="{{ play.after }}"
+                    data-how="{{ play.how or '' }}" {% if play.turn %}selected{% endif %}>{{ play.clock }} &middot; {{ play.text }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        {% set active = (sw.plays|selectattr('turn')|first) or sw.plays[0] %}
+        <span class="play-change" aria-live="polite">{% if active.turn %}Turning point &middot; {% endif %}Blue {{ active.before|round|int }}% &rarr; {{ active.after|round|int }}%{% if active.how %} &middot; {{ active.how }}{% endif %}</span>
+      </div>
+      <div class="play-actions">
+        <button type="button" class="btn" data-rewind>1 min earlier</button>
+        <button type="button" class="btn" data-jump-win="{{ (active.t / 1000)|round(0, 'ceil')|int }}">Jump to {{ active.clock }}</button>
+      </div>
+    </div>
+    {% elif sw.turning %}
+    {% set turn = sw.turning %}
+    <div class="win-turn">
+      <button class="btn" type="button" data-jump-win="{{ (turn.t / 1000)|round(0, 'ceil')|int }}">Jump to {{ turn.clock }}</button>
+      <div><b>{{ turn.text }}</b>
+        <span>{{ turn.winner }} went from {{ turn.before }}% to {{ turn.after }}% win chance{% if turn.kind in ['lead', 'comeback'] %} and stayed ahead{% endif %}.</span>
+      </div>
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}

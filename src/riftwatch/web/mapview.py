@@ -224,6 +224,173 @@ def compare_actions(ranked, did):
              "death": round(100 * o.death), "gold": round(o.gold)} for o in (did, alternative)]
 
 
+def death_review(events, minutes, frames, pid, team, role):
+    """Explain the last known state before a death. Replay proximity ignores fog of war."""
+    from bisect import bisect_left
+    stamps = [f.get("timestamp", i*60000) for i,f in enumerate(frames)]
+    if len(stamps) != len(minutes) or stamps != sorted(stamps):
+        return []
+    result = []
+    for event in events:
+        if event.get("type") != "CHAMPION_KILL" or event.get("victimId") != pid:
+            continue
+        t = event.get("timestamp")
+        if not isinstance(t,int):
+            continue
+        idx = bisect_left(stamps,t)-1
+        if idx < 0 or t-stamps[idx] > 75000:
+            continue
+        state = minutes[idx]["state"]
+        if state.get("dead") or str(pid) not in minutes[idx]["pos"]:
+            continue
+        allies = state.get("allies_near",0)
+        foes = state.get("enemies_near",0)
+        gold = state.get("unspent",0) or 0
+        facts = []
+        if foes > allies+1:
+            facts.append(f"The replay shows {foes} opponents and {allies} teammates within {NEAR:,} units. Some may have been hidden.")
+        if gold >= 1500:
+            facts.append(f"You held {gold:,} unspent gold.")
+        lost = next((e for e in events if e.get("type")=="ELITE_MONSTER_KILL"
+                     and t < e.get("timestamp",0) <= t+45000
+                     and e.get("killerTeamId")==300-team), None)
+        if lost:
+            name = lost.get("monsterType","objective").replace("_"," ").lower()
+            facts.append(f"The enemy took {name} at {_clock(lost['timestamp'])}.")
+            prompt = ("Could you have reset sooner to reach the pit with Smite?" if role=="JUNGLE"
+                      else "Could you have approached with a teammate or traded on the other side?")
+        elif foes > allies+1:
+            prompt = "Which opponents were missing before you moved forward?"
+        elif gold >= 1500:
+            prompt = "Was there a safe chance to recall and buy before this play?"
+        else:
+            prompt = "Where was your nearest safe exit before this fight?"
+        result.append(dict(minute=idx, timestamp=t, label=f"{_clock(t)} Death", snapshot=_clock(stamps[idx]),
+                           facts=facts, prompt=prompt))
+    return result
+
+
+def _fight_gold(frames, team_of, team):
+    """Index complete ten-player snapshots without filling missing gold with zero."""
+    if len(team_of) != 10 or sum(side == team for side in team_of.values()) != 5:
+        return []
+    leads = []
+    for frame in frames:
+        stamp = frame.get("timestamp")
+        if not isinstance(stamp, int) or stamp < 0:
+            continue
+        players = frame.get("participantFrames") or {}
+        lead = 0
+        for pid, side in team_of.items():
+            gold = (players.get(str(pid)) or {}).get("totalGold")
+            if type(gold) is not int or gold < 0:
+                break
+            lead += gold if side == team else -gold
+        else:
+            leads.append((stamp, lead))
+    return sorted(leads)
+
+
+def _lead_window(leads, start, end):
+    # Strict boundaries keep same-timestamp events out of ambiguous comparisons.
+    before = next((s for s in reversed(leads) if s[0] < start), None)
+    after = next((s for s in leads if s[0] > end), None)
+    if not before or not after or start - before[0] > 65000 or after[0] - end > 65000:
+        return None
+    return dict(start=_clock(before[0]), end=_clock(after[0]), before=before[1],
+                after=after[1], change=after[1] - before[1])
+
+
+def fight_windows(events, team_of, champ_of, team, *, frames=(), me=None):
+    """Group nearby kills and list only participants credited by the timeline."""
+    clusters = []
+    for event in events:
+        if event.get("type") != "CHAMPION_KILL" or event.get("killerId") not in team_of:
+            continue
+        where = event.get("position") or {}
+        if not {"x","y"} <= where.keys() or event.get("victimId") not in team_of:
+            continue
+        for group in reversed(clusters):
+            if (event["timestamp"] - group[0]["timestamp"] <= 40000 and
+                    event["timestamp"] - group[-1]["timestamp"] <= 15000 and
+                    _dist(where, group[-1]["position"]) <= 2500):
+                group.append(event)
+                break
+        else:
+            clusters.append([event])
+    out = []
+    leads = _fight_gold(frames, team_of, team) if clusters else []
+    for group in clusters:
+        if len(group) < 2:
+            continue
+        ids = {pid for e in group for pid in (e["killerId"], e["victimId"], *(e.get("assistingParticipantIds") or []))
+               if pid in team_of}
+        sides = [[champ_of[pid] for pid in sorted(ids) if team_of[pid]==side] for side in (team,300-team)]
+        if min(map(len, sides)) < 2 or len(ids) < 5:
+            continue
+        start, end = group[0]["timestamp"], group[-1]["timestamp"]
+        kills = sum(team_of[e["killerId"]] == team for e in group)
+        bounty = sum((e.get("shutdownBounty") or 0) for e in group if team_of[e["killerId"]] == team)
+        enemy_bounty = sum((e.get("shutdownBounty") or 0) for e in group if team_of[e["killerId"]] != team)
+        personal = None
+        if me in team_of:
+            personal = dict(kills=sum(e["killerId"] == me for e in group),
+                            deaths=sum(e["victimId"] == me for e in group),
+                            assists=sum(me in (e.get("assistingParticipantIds") or []) for e in group))
+        sequence = [dict(time=_clock(e["timestamp"]), killer=champ_of[e["killerId"]],
+                         victim=champ_of[e["victimId"]], ally=team_of[e["killerId"]] == team,
+                         assists=[champ_of[p] for p in (e.get("assistingParticipantIds") or []) if p in team_of])
+                    for e in group]
+        out.append(dict(minute=start//60000, label=f"{_clock(start)} Fight {kills}-{len(group)-kills}",
+                        sequence=sequence, personal=personal, enemy_shutdown=enemy_bounty,
+                        lead=_lead_window(leads, start, end),
+                        end=_clock(end), allies=sides[0], enemies=sides[1], shutdown=bounty,
+                        end_ms=end, followups=[]))
+    # An objective belongs to at most one window. Timing alone cannot show causation.
+    for event in events:
+        kind = event.get("type")
+        if kind not in ("ELITE_MONSTER_KILL", "BUILDING_KILL"):
+            continue
+        side = event.get("teamId" if kind=="BUILDING_KILL" else "killerTeamId")
+        stamp = event.get("timestamp")
+        if side not in (100,200) or not isinstance(stamp, int):
+            continue
+        previous = max((fight for fight in out if 0 < stamp-fight["end_ms"] <= 60000),
+                       key=lambda fight:fight["end_ms"], default=None)
+        if previous:
+            text = _describe(event, champ_of, 0, team)
+            if text:
+                previous["followups"].append(text)
+    return out
+
+
+def review_stops(minutes):
+    """Select distinct decision windows. Model agreement is descriptive, not causal."""
+    result = []
+    for kind, title in (("moment", "Revisit"), ("good", "Repeat")):
+        choices = [m for m in minutes if (m.get("advice") or {}).get("kind") == kind]
+        def strength(m):
+            advice = m["advice"]
+            return advice["best_share"] - (advice.get("did_share") or 0) if kind == "moment" else advice["best_share"]
+        chosen = []
+        for m in sorted(choices, key=strength, reverse=True):
+            if any(abs(m["minute"] - n) < 2 for n in chosen):
+                continue
+            chosen.append(m["minute"])
+            a = m["advice"]
+            result.append(dict(minute=m["minute"], title=title, label=a["best"], share=a["best_share"]))
+            if len(chosen) == 3:
+                break
+    shifts = [(b["state"]["chance"] - a["state"]["chance"], a["minute"])
+              for a,b in zip(minutes,minutes[1:]) if a["state"].get("chance") is not None
+              and b["state"].get("chance") is not None]
+    if shifts:
+        change, minute = max(shifts, key=lambda pair: abs(pair[0]))
+        if abs(change) >= 1:
+            result.insert(0, dict(minute=minute, title="Biggest swing", label=f"{change:+.1f} win chance points"))
+    return result
+
+
 def map_state(conn: psycopg.Connection, gd: GameData, advisor, match_id: str,
               puuid: str) -> dict[str, Any] | None:
     """Everything the High Elo Comparison tab draws for one player's game, or None when the
@@ -233,16 +400,20 @@ def map_state(conn: psycopg.Connection, gd: GameData, advisor, match_id: str,
         if key in _cache:
             _cache.move_to_end(key)
             return _cache[key]
-    row = conn.execute("SELECT m.raw, t.raw FROM matches m JOIN match_timelines t USING (match_id) "
+    row = conn.execute("SELECT m.raw, t.raw, s.data->'series' FROM matches m JOIN match_timelines t USING (match_id) "
+                       "LEFT JOIN match_swing s USING (match_id) "
                        "WHERE m.match_id = %s", (match_id,)).fetchone()
     if row is None:
         return None
-    match, timeline = row
+    match, timeline, *stored = row
+    series = (stored[0] if stored else None) or []
     people = match["info"]["participants"]
     me = next((p for p in people if p["puuid"] == puuid), None)
     if me is None:
         return None
     frames = timeline.get("info", {}).get("frames", [])
+    if not frames:
+        return None
     role = me.get("teamPosition") or ""
     team = me["teamId"]
     me_pid = me["participantId"]
@@ -286,7 +457,17 @@ def map_state(conn: psycopg.Connection, gd: GameData, advisor, match_id: str,
                 "champion": champ_of[p["participantId"]], "icon": gd.champion_icon(p["championId"]),
                 "name": p.get("riotIdGameName") or p.get("summonerName") or "",
                 "role": POSITIONS.get(p.get("teamPosition") or "", "")} for p in people]
+    purchases = []
+    for ev in all_events:
+        if ev.get("participantId") != me_pid or ev.get("type") not in ("ITEM_PURCHASED","ITEM_SOLD","ITEM_UNDO"):
+            continue
+        item_id = ev.get("itemId") or ev.get("beforeId") or ev.get("afterId")
+        item = gd.item(item_id) if item_id and hasattr(gd, "item") else None
+        verb = {"ITEM_PURCHASED": "Bought", "ITEM_SOLD": "Sold", "ITEM_UNDO": "Undo"}[ev["type"]]
+        purchases.append(dict(minute=min(len(frames)-1, ev["timestamp"]//60000),
+                              label=f"{_clock(ev['timestamp'])} {verb} {item.name if item else item_id or 'item'}"))
     out_minutes = []
+    index = -1
     for m, frame in enumerate(frames):
         pf = frame.get("participantFrames") or {}
         pos = {int(k): (v.get("position") or {}) for k, v in pf.items()}
@@ -342,6 +523,12 @@ def map_state(conn: psycopg.Connection, gd: GameData, advisor, match_id: str,
             up.append("baron")
         if objectives["grubs_up"] or objectives["herald_up"]:
             up.append("herald")
+        while index + 1 < len(series) and series[index+1][0] <= frame.get("timestamp", m*60000)/1000:
+            index += 1
+        chance = series[index][1] if index >= 0 else None
+        if chance is not None and team == 200:
+            chance = round(100-chance, 1)
+        ally_gold = team_gold(frame, team)
         minute: dict[str, Any] = {
             "minute": m,
             "pos": {str(pid): _pct(p["x"], p["y"]) for pid, p in pos.items() if "x" in p},
@@ -349,7 +536,8 @@ def map_state(conn: psycopg.Connection, gd: GameData, advisor, match_id: str,
             "events": markers,
             "up": up,
             "state": {
-                "lead": lead,
+                "lead": lead, "chance": chance,
+                "gold_share": round(100*stats(frame, me_pid).get("totalGold",0)/ally_gold,1) if ally_gold else None,
                 "dragons": [sum(team_of.get(e.get("killerId")) == team for e in dragons),
                             sum(team_of.get(e.get("killerId")) != team for e in dragons)],
                 "dragon_in": round(objectives["dragon_in"], 1), "baron_in": round(objectives["baron_in"], 1),
@@ -376,6 +564,7 @@ def map_state(conn: psycopg.Connection, gd: GameData, advisor, match_id: str,
                 "did_share": round(100 * did.share) if did else None,
                 "best": OPTION.get(best.decision, best.decision),
                 "best_share": round(100 * best.share),
+                "comparison": compare_actions(ranked, did),
                 "options": [{"label": OPTION.get(o.decision, o.decision), "share": round(100 * o.share),
                              "mine": o.decision == e.decision} for o in ranked[:5]],
                 "target": _pct(*point) if point and kind in ("moment", "differ") else None,
@@ -391,6 +580,10 @@ def map_state(conn: psycopg.Connection, gd: GameData, advisor, match_id: str,
     result = {
         "match_id": match_id, "role": POSITIONS.get(role, role.title()), "team": team,
         "me": me_pid, "champion": champ_of[me_pid],
+        "deaths": death_review(all_events, out_minutes, frames, me_pid, team, role),
+        "fights": fight_windows(all_events, team_of, champ_of, team, frames=frames, me=me_pid),
+        "stops": review_stops(out_minutes), "items": purchases,
+        "junglers": [pid for (side, lane), pid in role_pid.items() if lane == "JUNGLE"],
         "players": players, "minutes": out_minutes, "agreement": agreement,
         "compared": bool(advice), "first": min(advice) if advice else None,
         "last": max(advice) if advice else None,
@@ -438,23 +631,29 @@ def death_map(conn: psycopg.Connection, gd: GameData, puuid: str, games: int = 2
             WHERE b.puuid = %s AND b.queue_id IN (420, 440, 400) AND NOT b.remake
             ORDER BY b.game_start DESC LIMIT %s""", (puuid, games)).fetchall()
     who = {m: (pid, team) for m, pid, team in mine}
+    game_numbers = {match_id: i for i, match_id in enumerate(who)}
     points, zones = [], Counter()
     for match_id, ev in conn.execute(
             """SELECT match_id, jsonb_path_query(raw, '$.info.frames[*].events[*] ? (@.type == "CHAMPION_KILL")')
                  FROM match_timelines WHERE match_id = ANY(%s)""", (list(who),)):
         pid, team = who[match_id]
         where = ev.get("position")
-        if not where:
+        stamp = ev.get("timestamp")
+        if (not isinstance(where, dict) or not isinstance(stamp, int) or stamp < 0
+                or not all(isinstance(where.get(axis), (int, float)) for axis in ("x", "y"))):
             continue
         if ev.get("victimId") == pid:
             kind = "death"
-            zones[own_zone(where["x"], where["y"], team)] += 1
         elif ev.get("killerId") == pid:
             kind = "kill"
         else:
             continue
         x, y = (where["x"], where["y"]) if team == 100 else (X1 + X0 - where["x"], Y1 + Y0 - where["y"])
-        points.append({**_pct(x, y), "kind": kind, "minute": ev.get("timestamp", 0) // 60000})
+        zone = own_zone(where["x"], where["y"], team)
+        if kind == "death":
+            zones[zone] += 1
+        points.append({**_pct(x, y), "kind": kind, "minute": stamp // 60000,
+                       "game": game_numbers[match_id], "zone": ZONE_NAME.get(zone, zone.replace("_", " "))})
     deaths = sum(zones.values())
     return {
         "games": len(who), "map": f"https://ddragon.leagueoflegends.com/cdn/{gd.version}/img/map/map11.png",

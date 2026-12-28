@@ -675,7 +675,7 @@
     tip.innerHTML = html;
     const px = ((40 + (720 - 48) * (i / (series.length - 1))) / 720) * box.width;
     cur.style.left = px + 'px';
-    tip.style.left = Math.min(Math.max(px + 12, 0), box.width - 250) + 'px';
+    tip.style.left = Math.max(0, Math.min(px + 12, box.width - 250)) + 'px';
     tip.hidden = false;
     cur.hidden = false;
     wrap.classList.toggle('hover', true);
@@ -716,6 +716,74 @@
     wrap.classList.toggle('hover', true);
   });
 
+  // Delegate so game details loaded from a profile work just like standalone games.
+  function inspectWin(slider) {
+    const review = slider.closest('.win-review');
+    const wrap = review.previousElementSibling;
+    const data = wrap._win || (wrap._win = JSON.parse(wrap.dataset.win));
+    const sec = slider.valueAsNumber;
+    let point = data.series[0];
+    for (const sample of data.series) {
+      if (sample[0] > sec) break;
+      point = sample;
+    }
+    const blue = Math.round(point[1]);
+    const clock = Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+    const label = clock + ' \u00b7 Blue ' + blue + '% \u00b7 Red ' + (100 - blue) + '%';
+    $('output', review).textContent = label;
+    slider.setAttribute('aria-valuetext', label);
+    hideWin(wrap);
+    let marker = $('.win-marker', wrap);
+    if (!marker) {
+      marker = document.createElement('i');
+      marker.className = 'gold-cursor win-marker';
+      wrap.append(marker);
+    }
+    marker.style.left = (40 + 672 * sec / data.end) / 7.2 + '%';
+  }
+  document.addEventListener('input', e => {
+    if (e.target.matches('.win-controls input')) inspectWin(e.target);
+  });
+  function selectPlay(select) {
+    const review = select.closest('.win-review');
+    const option = select.selectedOptions[0];
+    const {before, after, how, turn} = option.dataset;
+    const button = $('[data-jump-win]', review);
+    button.dataset.jumpWin = Math.ceil(Number(option.value) / 1000);
+    button.textContent = 'Jump to ' + option.textContent.split(' ')[0];
+    $('.play-change', review).textContent =
+      (turn === '1' ? 'Turning point \u00b7 ' : '') + 'Blue ' + Math.round(before) + '% \u2192 ' + Math.round(after) + '%' + (how ? ' \u00b7 ' + how : '');
+    const slider = $('input', review);
+    slider.value = button.dataset.jumpWin;
+    inspectWin(slider);
+  }
+  document.addEventListener('change', e => {
+    if (e.target.matches('.play-select select')) selectPlay(e.target);
+  });
+  document.addEventListener('click', e => {
+    const jump = e.target.closest('[data-jump-win], [data-rewind]');
+    const wrap = e.target.closest('.win-wrap');
+    if (!jump && !wrap) return;
+    const review = jump ? jump.closest('.win-review') : wrap.nextElementSibling;
+    if (!review?.matches('.win-review')) return;
+    const slider = $('input', review);
+    if (jump) {
+      const target = Number($('[data-jump-win]', review).dataset.jumpWin);
+      slider.value = jump.hasAttribute('data-rewind') ? Math.max(0, target - 60) : target;
+      slider.focus({preventScroll: true});
+    } else {
+      const mark = e.target.closest('[data-play-ms]');
+      const select = $('.play-select select', review);
+      if (mark && select) {
+        select.value = mark.dataset.playMs;
+        if (select.selectedIndex >= 0) return selectPlay(select);
+      }
+      const box = $('svg', wrap).getBoundingClientRect();
+      slider.value = Math.round(((e.clientX - box.left) / box.width * 720 - 40) / 672 * slider.max);
+    }
+    inspectWin(slider);
+  });
+
   // -- high-elo map: the game minute by minute on the minimap -------------------------------
   async function loadMap(pane) {
     pane.dataset.loaded = '1';
@@ -732,6 +800,12 @@
       ? `<i class="${m.advice.kind}" style="left:${(100 * m.minute) / Math.max(1, last)}%" title="Minute ${m.minute}"></i>` : '').join('');
     pane.innerHTML = `
       <div class="hmap">
+        <div class="replay-tools">
+          <label>Speed <select class="rw-speed"><option value=".5">0.5&times;</option><option value="1" selected>1&times;</option><option value="2">2&times;</option><option value="4">4&times;</option></select></label>
+          <label>Trail <select class="rw-route"><option value="">Off</option><option value="me">My path</option><option value="jg">Junglers</option></select></label>
+          <select aria-label="Jump to event" class="rw-events"><option value="">Jump to event</option></select>
+          <span class="rw-motion">Recorded positions</span>
+        </div>
         <div class="hmap-stage">
           <img class="bg" src="${esc(data.map)}" alt="Summoner's Rift">
           <svg class="arrows" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
@@ -739,6 +813,7 @@
               <marker id="ah-you" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="you"/></marker>
               <marker id="ah-pro" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0 10 5 0 10z" class="pro"/></marker>
             </defs>
+            <g class="rw-lines"></g>
             <line class="you" marker-end="url(#ah-you)"/><line class="pro" marker-end="url(#ah-pro)"/>
           </svg>
           <div class="pits"><i class="pit dragon" data-tip="Dragon is up" hidden></i><i class="pit baron" data-tip="Baron is up" hidden></i><i class="pit herald" data-tip="Voidgrubs or Rift Herald are up" hidden></i></div>
@@ -752,6 +827,7 @@
           <div class="why"></div>
           <div class="opts"></div>
           <div class="feed"></div>
+          <div class="rw-items"></div>
           <div class="hmap-sum">${data.compared
             ? `<span><b>${data.agreement}%</b> of minutes ${data.first} to ${data.last} matched the most common high-elo choice</span><span><b>${data.moments}</b> key moment${data.moments === 1 ? '' : 's'} where you went against a strong consensus</span><span class="muted">Compared with ${data.games ? Number(data.games).toLocaleString() + ' ' : ''}Grandmaster and Challenger games in the ${esc(data.role.toLowerCase())} role. Shares are how often those players chose each option in similar spots, not a guarantee it would have worked.</span>`
             : '<span class="muted">No high-elo model covers this role yet, so this is a replay of positions, kills and objectives only.</span>'}</div>
@@ -765,7 +841,78 @@
           <span class="keys"><button class="btn kprev" type="button" aria-label="Previous key moment">&lsaquo; Key moment</button><span class="kcount"></span><button class="btn knext" type="button" aria-label="Next key moment">Key moment &rsaquo;</button></span>
         </div>
       </div>`;
+    const controls = $('.replay-tools', pane);
+    const jumps = $('.rw-events', pane);
+    const route = $('.rw-route', pane);
+    const speed = $('.rw-speed', pane);
+    const motion = $('.rw-motion', pane);
+    const items = data.items || [];
+    const deaths = data.deaths || [];
+    function reviewDeath(d) {
+      stop();
+      show(d.minute);
+      const card = $$('.rw-death', pane).find(el => el.dataset.stamp === String(d.timestamp))
+        || $('.rw-death', pane);
+      card?.focus({preventScroll:true});
+      card?.scrollIntoView({block:'nearest'});
+    }
+    const events = [...items, ...(data.fights || []), ...deaths];
+    for (const m of data.minutes) {
+      for (const e of m.events || []) if (e.text && (e.kind !== 'kill' || e.mine)) {
+        events.push({ minute: m.minute, label: e.text });
+      }
+    }
+    for (const e of events.sort((a,b) => a.minute-b.minute)) jumps.add(new Option(e.label, e.minute));
+    jumps.hidden = !events.length;
+    if (deaths.length) {
+      const rewind = document.createElement('button');
+      rewind.className = 'btn rw-rewind';
+      rewind.type = 'button';
+      rewind.textContent = 'Review deaths (' + deaths.length + ')';
+      rewind.addEventListener('click', () => {
+        stop();
+        const next = deaths.find(d => d.minute > Number(range.value)) || deaths[0];
+        reviewDeath(next);
+      });
+      controls.append(rewind);
+    }
     const range = $('input[type=range]', pane);
+    if (data.stops?.length) {
+      const nav = document.createElement('div');
+      nav.className = 'rw-stops';
+      const note = document.createElement('p');
+      note.textContent = 'Review ' + data.champion + ' decisions. Percentages show model estimates of high-elo choices. A different choice can still be right.';
+      nav.append(note);
+      for (const s of data.stops) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = s.minute + ':00 ' + s.title + ' \u00b7 ' + s.label + (s.share == null ? '' : ' (' + s.share + '%)');
+        btn.addEventListener('click', () => { stop(); show(s.minute); });
+        nav.append(btn);
+      }
+      controls.before(nav);
+    }
+    function trail(i) {
+      const ids = route.value === 'me' ? [data.me] : route.value === 'jg' ? data.junglers || [] : [];
+      const lines = $('.rw-lines', pane);
+      lines.replaceChildren();
+      for (const id of ids) {
+        const team = data.players.find(p => p.pid === id)?.team;
+        for (let n = Math.max(1, i-4); n <= i; n++) {
+          const a = data.minutes[n-1].pos[id], b = data.minutes[n].pos[id];
+          if (!a || !b) continue;
+          const line = document.createElementNS('http://www.w3.org/2000/svg','line');
+          for (const [k,v] of Object.entries({x1:a.x,y1:a.y,x2:b.x,y2:b.y})) line.setAttribute(k,v);
+          line.setAttribute('class',team === 100 ? 'blue-trail' : 'red-trail');
+          lines.append(line);
+        }
+      }
+      motion.textContent = ids.length ? 'Recorded dots \u00b7 dashed trails estimated over 5 min' : 'Recorded positions';
+    }
+    route.addEventListener('change', () => { stop(); show(Number(range.value)); });
+    jumps.addEventListener('change', () => {
+      if (jumps.value !== '') { stop(); show(Number(jumps.value)); jumps.value = ''; }
+    });
     const you = $('line.you', pane), pro = $('line.pro', pane);
     const kindText = { moment: 'Key moment', good: 'Matched high elo', agree: 'Most common choice', differ: 'Less common choice', neutral: '' };
     // Minutes where the player went against a strong high-elo consensus, in order. Previous
@@ -782,6 +929,8 @@
       const m = data.minutes[i];
       range.value = i;
       showKeys(i);
+      trail(i);
+      $('.rw-items', pane).textContent = items.filter(e => e.minute === i).map(e => e.label).join(' / ');
       $('.min', pane).textContent = m.minute;
       for (const dot of $$('.dot', pane)) {
         const p = m.pos[dot.dataset.pid];
@@ -809,11 +958,44 @@
       $('.state', pane).innerHTML = `
         <div class="chips2">
           <span class="chip ${st.lead >= 0 ? 'good' : 'bad'}">Team ${k1(st.lead || 0)} gold</span>
+          ${st.chance == null ? '' : `<span class="chip">Win chance ${Number(st.chance)}%</span>`}
+          ${st.gold_share == null ? '' : `<span class="chip">Your gold share ${Number(st.gold_share)}%</span>`}
           <span class="chip">Dragons ${(st.dragons || [0, 0]).join('-')}</span>
           ${timer('Dragon', st.dragon_in ?? 9)}${m.minute >= 19 ? timer('Baron', st.baron_in ?? 9) : ''}
         </div>
         <div class="you-line">${st.dead ? '<b class="down">You were dead</b>' : `You: <b>level ${st.level ?? '-'}</b> &middot; <b>${st.hp ?? '-'}%</b> health &middot; <b>${(st.unspent || 0).toLocaleString()}</b> gold unspent`}${st.cs_diff != null && st.opp ? ` &middot; <b class="${st.cs_diff >= 0 ? 'up' : 'down'}">${st.cs_diff >= 0 ? '+' : ''}${st.cs_diff}</b> CS vs ${esc(st.opp)}` : ''}${(st.allies_near || st.enemies_near) ? ` &middot; ${st.allies_near} ${st.allies_near === 1 ? 'ally' : 'allies'}, ${st.enemies_near} ${st.enemies_near === 1 ? 'enemy' : 'enemies'} near` : ''}</div>`;
       const feed = [];
+      for (const d of deaths.filter(d => d.minute === i)) {
+        feed.push(`<div class="rw-death" tabindex="-1" data-stamp="${esc(d.timestamp)}">
+          <h5>${esc(d.label)} &middot; snapshot at ${esc(d.snapshot)}</h5>
+          ${d.facts.map(f => '<p>'+esc(f)+'</p>').join('')}
+          <p><b>${esc(d.prompt)}</b></p></div>`);
+      }
+      for (const fight of (data.fights || []).filter(f => f.minute === i)) {
+        const stats = fight.personal, lead = fight.lead;
+        const signed = n => (n > 0 ? '+' : '') + Number(n).toLocaleString();
+        const involvement = stats && (stats.kills || stats.deaths || stats.assists)
+          ? 'Your K/D/A ' + [stats.kills,stats.deaths,stats.assists].map(Number).join(' / ')
+          : 'No recorded kill, death or assist for you';
+        feed.push(`<section class="rw-fight">
+          <h5>${esc(fight.label)} through ${esc(fight.end)}</h5>
+          ${stats ? `<p><b>${involvement}</b></p>` : ''}
+          <p>Allies: ${esc(fight.allies.join(', '))}<br>Enemies: ${esc(fight.enemies.join(', '))}</p>
+          ${fight.shutdown || fight.enemy_shutdown ? `<p>Shutdown gold &middot; Your team ${Number(fight.shutdown || 0)} &middot; Enemy ${Number(fight.enemy_shutdown || 0)}</p>` : ''}
+          ${lead ? `<p>Team gold lead <b>${signed(lead.before)} &rarr; ${signed(lead.after)}</b> (${signed(lead.change)})</p>
+            <p class="muted small">${esc(lead.start)} to ${esc(lead.end)} across the whole map, including farm and objectives.</p>` : ''}
+          ${fight.sequence?.length ? `<details><summary>Kill order (${fight.sequence.length})</summary>
+            <ol>${fight.sequence.map(e => `<li><b>${esc(e.time)}</b> &middot; ${e.ally ? 'Ally' : 'Enemy'} ${esc(e.killer)} killed ${esc(e.victim)}
+              ${e.assists.length ? `<br>Assisted by ${esc(e.assists.join(', '))}` : ''}</li>`).join('')}</ol>
+          </details>` : ''}
+          <p class="muted small">Nearby kills are grouped into estimated fights. Only credited kills, assists and deaths identify participants.</p>
+        </section>`);
+        if (fight.followups?.length) {
+          feed.push(`<h5>Objectives in the next 60 seconds</h5><ul>${
+            fight.followups.map(text => '<li>'+esc(text)+'</li>').join('')
+          }</ul><p class="muted small">Shown by timing. The fight may not have caused these outcomes.</p>`);
+        }
+      }
       if ((m.this_minute || []).length) feed.push(`<h5>This minute</h5><ul>${m.this_minute.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`);
       if (m.advice && (m.advice.next || []).length) {
         const lc = m.advice.lead_change;
@@ -839,9 +1021,34 @@
       $('.said', pane).innerHTML = `<p>You <b>${esc(a.did)}</b>${a.did_share != null ? ` &middot; <span class="share">${a.did_share}%</span> of high-elo players did this here` : ''}.</p>`
         + (a.kind === 'moment' || a.kind === 'differ' ? `<p>Most chose <b class="pro-text">${esc(a.best.toLowerCase())}</b> (${a.best_share}%).</p>` : '');
       $('.opts', pane).innerHTML = a.options.map((o) => `<div class="opt${o.mine ? ' mine' : ''}"><span>${esc(o.label)}${o.mine ? ' <em>you</em>' : ''}</span><div class="bar"><i style="width:${o.share}%"></i></div><b>${o.share}%</b></div>`).join('');
+      if (a.comparison?.length === 2) {
+        const [mine, alt] = a.comparison;
+        const gold = n => (n > 0 ? '+' : '') + n.toLocaleString();
+        $('.opts', pane).insertAdjacentHTML('beforeend', `<section class="action-outlook">
+          <h4>Three minutes after the play</h4>
+          <table aria-label="Estimated outcomes in similar high-elo games">
+            <thead><tr><th scope="col">Estimate</th><th scope="col">${esc(mine.label)} (you)</th><th scope="col">${esc(alt.label)}</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Team takes objective</th><td>${mine.objective}%</td><td>${alt.objective}%</td></tr>
+              <tr><th scope="row">You die</th><td>${mine.death}%</td><td>${alt.death}%</td></tr>
+              <tr><th scope="row">Change in gold lead</th><td>${gold(mine.gold)}</td><td>${gold(alt.gold)}</td></tr>
+            </tbody>
+          </table>
+          <p>Estimates from similar high-elo games. Other differences between those games can affect the outcome.</p>
+        </section>`);
+      }
     }
     let timer = null;
-    const stop = () => { clearInterval(timer); timer = null; $('.play', pane).innerHTML = '&#9654;'; };
+    const stop = () => {
+      if (timer !== null) cancelAnimationFrame(timer);
+      timer = null;
+      $('.play', pane).innerHTML = '&#9654;';
+      $('.play', pane).setAttribute('aria-label', 'Play');
+      if (motion.dataset.moving) {
+        delete motion.dataset.moving;
+        show(Number(range.value));
+      }
+    };
     // AI notes for single minutes, kept so moving the slider back shows them again.
     const asked = {};
     pane.addEventListener('click', async (e) => {
@@ -862,10 +1069,36 @@
     });
     range.addEventListener('input', () => { stop(); show(Number(range.value)); });
     $('.play', pane).addEventListener('click', () => {
-      if (timer) return stop();
+      if (timer !== null) return stop();
       $('.play', pane).innerHTML = '&#10074;&#10074;';
       if (Number(range.value) >= last) show(0);
-      timer = setInterval(() => { const i = Number(range.value) + 1; if (i > last) stop(); else show(i); }, 1100);
+      $('.play', pane).setAttribute('aria-label', 'Pause');
+      let time = performance.now(), progress = 0;
+      const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const dots = $$('.dot', pane);
+      function frame(now) {
+        const i = Number(range.value);
+        if (document.hidden || !pane.getClientRects().length || i >= last) return stop();
+        progress += Math.max(0, now-time)*Number(speed.value)/1100;
+        time = now;
+        if (progress >= 1) {
+          progress = 0;
+          delete motion.dataset.moving;
+          show(i+1);
+          if (i+1 === last) return stop();
+        } else if (!reduced) {
+          motion.dataset.moving = '1';
+          motion.textContent = 'Estimated movement between snapshots';
+          for (const dot of dots) {
+            const a = data.minutes[i].pos[dot.dataset.pid], b = data.minutes[i+1].pos[dot.dataset.pid];
+            if (!a || !b) continue;
+            dot.style.left = (a.x + progress*(b.x-a.x)) + '%';
+            dot.style.top = (a.y + progress*(b.y-a.y)) + '%';
+          }
+        }
+        timer = requestAnimationFrame(frame);
+      }
+      timer = requestAnimationFrame(frame);
     });
     for (const b of $$('.step', pane)) b.addEventListener('click', () => { stop(); show(Math.min(last, Math.max(0, Number(range.value) + Number(b.dataset.d)))); });
     knext.addEventListener('click', () => {
@@ -882,7 +1115,47 @@
     });
     if (!moments.length) $('.keys', pane).hidden = true;
     show(start);
+    if (pane.closest('.detail-root')) {
+      pane.addEventListener('review-death', () => {
+        const stamp = deathStamp();
+        if (!stamp) return;
+        $('.rw-unavailable', pane)?.remove();
+        const entry = deaths.find(d => d.timestamp === stamp);
+        if (entry) return reviewDeath(entry);
+        const note = document.createElement('p');
+        note.className = 'rw-unavailable';
+        note.setAttribute('role','status');
+        note.textContent = 'No reliable snapshot before this death. Choose another moment below.';
+        pane.prepend(note);
+        note.scrollIntoView({block:'nearest'});
+      });
+      pane.dispatchEvent(new Event('review-death'));
+    }
   }
+
+  function deathStamp() {
+    const match = /^#death-([1-9][0-9]{0,8})$/.exec(location.hash);
+    return match ? Number(match[1]) : null;
+  }
+  function openDeath() {
+    if (!deathStamp()) return;
+    const root = $('.detail-root');
+    if (!root) return;
+    const tab = $('.d-tabs button[data-pane="map"]', root);
+    const pane = $('.d-pane[data-map-url]', root);
+    if (tab && pane) {
+      tab.click();
+      pane.dispatchEvent(new Event('review-death'));
+    } else {
+      if ($('.rw-unavailable', root)) return;
+      const note = document.createElement('p');
+      note.className = 'rw-unavailable';
+      note.textContent = 'Map replay is unavailable for this match. The match summary is below.';
+      root.prepend(note);
+    }
+  }
+  window.addEventListener('hashchange', openDeath);
+  openDeath();
 
   // -- why a matchup is good or bad ------------------------------------------------------
   let whyBox = null;
@@ -1089,20 +1362,85 @@
     const state = { filter: 'death', phase: 'all' };
     let data = null;
     const body = $('.dm-body', panel);
+    const tools = document.createElement('div');
+    tools.className = 'dm-tools';
+    tools.innerHTML = `<label>Area <select aria-label="Map area"></select></label>
+      <button class="btn" type="button" aria-pressed="false">Density</button>
+      <span role="status"></span>`;
+    tools.hidden = true;
+    body.before(tools);
+    const area = $('select', tools), density = $('button', tools), status = $('span', tools);
+    const games = points => new Set(points.map(p => p.game)).size;
     const draw = () => {
       if (!data) return;
-      const inPhase = (p) => state.phase === 'all' || (state.phase === 'early' ? p.minute < 15 : state.phase === 'mid' ? p.minute >= 15 && p.minute < 25 : p.minute >= 25);
-      const pts = data.points.filter((p) => (state.filter === 'all' || p.kind === state.filter) && inPhase(p));
-      body.innerHTML = `<div class="dm-stage"><img src="${esc(data.map)}" alt="Summoner's Rift">${pts.map((p) => `<i class="${p.kind}" style="left:${p.x}%;top:${p.y}%" data-tip="${p.kind === 'death' ? 'Died' : 'Kill'} at ${p.minute} min"></i>`).join('')}</div>
-        <div class="dm-side"><p><b>${data.deaths}</b> deaths and <b>${data.kills}</b> kills in the last ${data.games} games, drawn from your side (your base bottom left). Showing ${pts.length}.</p>
-        ${data.zones.length ? `<h5>Where the deaths happened</h5>${data.zones.map((z) => `<div class="dz"><span>${esc(z.zone)}</span><div class="bar"><i style="width:${z.share}%"></i></div><b>${z.share}%</b></div>`).join('')}` : ''}</div>`;
+      tools.hidden = false;
+      const filtered = data.points.filter(p => {
+        const phase = p.minute < 15 ? 'early' : p.minute < 25 ? 'mid' : 'late';
+        return (state.filter === 'all' || p.kind === state.filter) &&
+          (state.phase === 'all' || phase === state.phase);
+      });
+      const groups = new Map();
+      for (const p of filtered) {
+        if (!p.zone) continue;
+        if (!groups.has(p.zone)) groups.set(p.zone, []);
+        groups.get(p.zone).push(p);
+      }
+      const zones = [...groups].sort((a,b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+      const selected = groups.has(area.value) ? area.value : '';
+      area.replaceChildren(new Option('All areas',''), ...zones.map(([zone]) => new Option(zone,zone)));
+      area.value = selected;
+      area.disabled = !zones.length;
+      const pts = groups.get(selected) || filtered;
+      const heat = density.getAttribute('aria-pressed') === 'true';
+      const deaths = pts.filter(p => p.kind === 'death').length;
+      const kills = pts.length - deaths;
+      const counts = [];
+      if (state.filter !== 'kill') counts.push(deaths + (deaths === 1 ? ' death' : ' deaths'));
+      if (state.filter !== 'death') counts.push(kills + (kills === 1 ? ' kill' : ' kills'));
+      status.textContent = counts.join(' and ') + (pts.length && pts.every(p=>p.game != null)
+        ? ' across ' + games(pts) + ' of ' + data.games + ' games' : '');
+      const rows = zones.map(([zone, points]) => {
+        const share = Math.round(100 * points.length / filtered.length);
+        const n = games(points);
+        return `<div class="dz${zone === selected ? ' selected' : ''}">
+          <span>${esc(zone)}<small>${points.length} in ${n} ${n === 1 ? 'game' : 'games'}</small></span>
+          <div class="bar"><i style="width:${share}%"></i></div><b>${share}%</b></div>`;
+      }).join('');
+      const dots = pts.map(p => `<i class="${p.kind === 'death' ? 'death' : 'kill'}"
+        style="left:${Number(p.x)}%;top:${Number(p.y)}%"
+        data-tip="${p.kind === 'death' ? 'Death' : 'Kill'} at ${Number(p.minute)} min${p.zone ? ' in '+esc(p.zone) : ''}"></i>`).join('');
+      body.innerHTML = `<div class="dm-stage${heat ? ' dm-heat' : ''}"><img src="${esc(data.map)}" alt="Summoner's Rift">${dots}</div>
+        <div class="dm-side" data-kind="${state.filter}">
+          ${!pts.length ? '<p>No recorded events match these filters. Try another phase or event type.</p>' : ''}
+          <p>Your base is bottom left. Red marks deaths and blue marks kills at the victim's position.
+          ${heat ? 'Brighter areas show overlapping events.' : ''}</p>
+          ${rows ? '<h5>Share of '+filtered.length+' selected events across all areas</h5>'+rows : ''}
+        </div>`;
+      const background = $('.dm-stage img', body);
+      background.addEventListener('error', () => {
+        background.hidden = true;
+        background.parentElement.classList.add('dm-grid');
+        const notice = document.createElement('p');
+        notice.textContent = 'Map image unavailable. The grid shows relative positions.';
+        $('.dm-side', body).prepend(notice);
+      }, {once:true});
     };
+    area.addEventListener('change', draw);
+    density.addEventListener('click', () => {
+      density.setAttribute('aria-pressed', String(density.getAttribute('aria-pressed') !== 'true'));
+      draw();
+    });
     const load = async () => {
       try {
         const r = await fetch(panel.dataset.deathmap);
         if (!r.ok) throw new Error();
         data = await r.json();
-        if (!data.points.length) { body.innerHTML = '<p class="muted small" style="padding:12px 16px">No games with timelines stored yet.</p>'; return; }
+        if (!data.points.length) {
+          body.innerHTML = '<p class="empty">' + (data.games
+            ? 'No kills or deaths with recorded locations in these games.'
+            : 'No games with timelines stored yet.') + '</p>';
+          return;
+        }
         draw();
       } catch { body.innerHTML = '<p class="muted small" style="padding:12px 16px">Could not load the map.</p>'; }
     };
@@ -1111,10 +1449,13 @@
       seen.observe(panel);
     } else { load(); }
     for (const nav of $$('[data-dm]', panel)) {
+      nav.setAttribute('aria-label', nav.dataset.dm === 'phase' ? 'Game phase' : 'Map events');
+      for (const x of $$('button', nav)) x.setAttribute('aria-pressed', String(x.classList.contains('on')));
       nav.addEventListener('click', (e) => {
         const b = e.target.closest('button');
         if (!b) return;
         $$('button', nav).forEach((x) => x.classList.toggle('on', x === b));
+        for (const x of $$('button', nav)) x.setAttribute('aria-pressed', String(x === b));
         state[nav.dataset.dm] = b.dataset.v;
         draw();
       });

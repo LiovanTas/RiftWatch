@@ -16,15 +16,11 @@
 {%- endmacro %}
 <div class="d-pane" data-pane="swing">
   <div class="sw-top">
-    <h4>Blue's chance to win &middot; above the line blue is favoured, below red is &middot; hover for the exact chance</h4>
+    <h4>Win chance &middot; blue leads above 50%, red below</h4>
     <a class="muted small" href="/swing">What is Swing? &rarr;</a>
   </div>
   {% if sw.reads_items and sw.my_start is not none and (sw.my_start - 50)|abs >= 1 %}<p class="sw-note">Before a minute was played, the two drafts gave your team <b>{{ sw.my_start|round|int }}%</b>: the network knows which champions win early and late, and how the teams' damage and classes match up.</p>{% endif %}
-  <div class="win-wrap" data-win="{{ sw.data }}">
-    {{ sw.chart|safe }}
-    <i class="gold-cursor" hidden></i>
-    <div class="gold-tip" hidden></div>
-  </div>
+  {% include "_win_review.html" %}
   {% if sw.me %}{% set me = sw.me %}
   <div class="sw-me">
     <div class="sw-big {{ 'up' if me.total >= 0 else 'down' }}">

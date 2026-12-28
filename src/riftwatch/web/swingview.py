@@ -220,8 +220,15 @@ def swing_view(conn: psycopg.Connection, sw: dict, players: list[dict], gd: Game
         turn["good"] = (sw["winner"] == my_team) if my_team else None
         if turn["n"] is None:                         # not among the biggest eight: mark it anyway
             marks.append({"t": turn["t"], "after": moments[turn["index"]]["after"], "n": "T", "turn": True})
+    highlights = list(order)
+    if turn and turn["n"] is None:
+        highlights.append(moments[turn["index"]])
+        highlights.sort(key=lambda m: m["t"])
+    plays = [{"t": m["t"], "clock": m["clock"], "text": m["text"],
+              "before": m["before"], "after": m["after"], "how": how(m),
+              "turn": (m["t"], m["text"]) == key} for m in highlights]
     values = [v for _, v in sw["series"]]
-    return {"chart": win_chart(sw["series"], sw["end_s"], marks),
+    return {"end_s": sw["end_s"], "plays": plays, "chart": win_chart(sw["series"], sw["end_s"], marks),
             "data": json.dumps({"series": sw["series"], "end": sw["end_s"], "team": my_team}),
             "teams": teams, "moments": [moment(m) for m in order], "me": mine, "turning": turn,
             "start": sw.get("start", 50.0), "reads_items": bool(sw.get("reads_items")),
@@ -813,7 +820,8 @@ def _feature_game(conn: psycopg.Connection, gd: GameData, play: dict | None, wid
     marks = []
     for n, m in enumerate(moments, 1):
         champ, name = who.get(m["by"], (0, None))
-        marks.append({"n": n, "clock": m["clock"], "text": m["text"], "swing": round(abs(m["swing"]), 1),
+        marks.append({"n": n, "clock": m["clock"], "text": m["text"],
+                      "before": m.get("before"), "after": m["after"], "swing": round(abs(m["swing"]), 1),
                       "side": "b" if (m.get("team") or 100) == 100 else "r", "player": name or "Unknown",
                       "champion": gd.champion(champ).name if champ else "", "icon": gd.champion_icon(champ) if champ else ""})
     winner = sw.get("winner")
