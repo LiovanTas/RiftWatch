@@ -2,6 +2,17 @@
 <div class="panel plan-card" id="plan">
   <div class="panel-head"><span>Your plan</span><span class="muted small">from Swing over your last {{ pl.games }} games &middot; <a href="/swing/method">how</a></span></div>
   <div class="panel-body">
+    {% if pl.recurring %}
+    <details class="plan-patterns">
+      <summary>Recurring deaths in {{ pl.role }} &middot; last 10 rated games</summary>
+      {% for pattern in pl.recurring %}
+      <h3>{{ pattern.name }}</h3>
+      <p>Appeared in <b>{{ pattern.now }} of the latest 5</b> games and {{ pattern.before }} of the previous 5. Each game counts once.</p>
+      {% if pattern.tip %}<p>{{ pattern.tip }}</p>{% endif %}
+      {% if pattern.url %}<p><a href="{{ pattern.url }}">Review the latest example{% if pattern.clock %} at {{ pattern.clock }}{% endif %} &rarr;</a></p>{% endif %}
+      {% endfor %}
+    </details>
+    {% endif %}
     {% if pl.focus %}{% set f = pl.focus %}
     <div class="plan-focus">
       <b>{{ f.name }}</b>
@@ -25,6 +36,11 @@
       {% elif f.trend.verdict == 'worse' %}<i class="tri down" aria-hidden="true"></i> Getting worse: {{ '%.1f'|format(f.trend.last) }} a game over your last {{ f.trend.n_last }} games, from {{ '%.1f'|format(f.trend.before) }} in the {{ f.trend.n_before }} before.
       {% else %}No clear change yet: {{ '%.1f'|format(f.trend.last) }} a game over your last {{ f.trend.n_last }} games against {{ '%.1f'|format(f.trend.before) }} before, within the &plusmn;{{ '%.1f'|format(f.trend.margin) }} games vary by.{% endif %}
     </p>
+    {% if pl.check %}
+    <p class="goal-check"><b>{{ pl.check.recent }}/5</b> recent games met this target{% if pl.check.before is not none %}, compared with <b>{{ pl.check.before }}/5</b> before that{% endif %}.
+      {% if pl.check.repeated is not none %}This pattern appeared in {{ pl.check.repeated }} of your last {{ pl.check.n }} rated games.{% endif %}
+      Try to meet it in at least {{ [pl.check.recent+1,5]|min }} of your next five.</p>
+    {% endif %}
     {% if f.tip %}<p class="plan-tip"><span class="tag">Try</span> {{ f.tip }}</p>{% endif %}
     {% if f.examples %}
     <h5 class="sw-h">Where it cost the most recently</h5>

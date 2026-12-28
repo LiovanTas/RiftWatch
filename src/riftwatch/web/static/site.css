@@ -2183,6 +2183,12 @@ table.board .match-honour { font-size: 12px; }
   .rs-actions button, .history-controls button { min-height: 44px; }
 }
 
+.rw-week h3 { font-size: 17px; margin: 16px 0 8px; color: var(--text); }
+.rw-week table { width: 100%; max-width: 620px; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.rw-week td, .rw-week th { padding: 7px 4px; text-align: right; border-bottom: 1px solid var(--line); }
+.rw-week th:first-child { text-align: left; }
+.rw-week td { color: var(--text); }
+.goal-check { color: var(--text-2); }
 .score-award { cursor: pointer; font-family: inherit; }
 .score-award:focus-visible, .m-score .tag .score-award:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .award-dialog { width: min(400px, 90vw); margin: auto; padding: 22px; border: 1px solid var(--line-2); border-radius: 14px; background: var(--panel); color: var(--text); }

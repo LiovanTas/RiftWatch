@@ -214,6 +214,32 @@ def chart(points: list[dict], goal: float, width: int = 960, height: int = 170, 
             f'<text x="{right}" y="{height - 3}" class="tick" text-anchor="end">latest</text></svg>')
 
 
+def review_url(game, as_path, moment):
+    from urllib.parse import quote
+    url = f"/games/{game['match_id']}?as={quote(as_path, safe='/')}"
+    stamp = moment.get("t")
+    return url + (f"#death-{stamp}" if type(stamp) is int and stamp>0 else "")
+
+
+def recurring(games, role, as_path):
+    """Count distinct rated matches, oldest first. Compare adjacent five-game blocks."""
+    sample = [g for g in games if g["role"] == role][-10:]
+    if len(sample)<10:
+        return []
+    results = []
+    for key, (title, _) in _habit_meta().items():
+        affected = [int(g["habits"].get(key, [0])[0]>0) for g in sample]
+        before, now = sum(affected[:5]), sum(affected[5:])
+        if now<3:
+            continue
+        latest = next(((g,m) for g in reversed(sample[5:])
+                       for m,_,keys in reversed(g["deaths"]) if key in keys), None)
+        results.append(dict(name=title, before=before, now=now, tip=TIPS.get(key),
+                            clock=latest[1].get("clock") if latest else None,
+                            url=review_url(latest[0],as_path,latest[1]) if latest else None))
+    return sorted(results,key=lambda r:(-r["now"],r["before"],r["name"]))[:2]
+
+
 def examples(games: list[dict], key: str, gd: GameData, as_path: str, n: int = 3) -> list[dict]:
     """The recent moments (habits) or games (parts) where it cost the most."""
     if key in PARTS:
@@ -224,7 +250,7 @@ def examples(games: list[dict], key: str, gd: GameData, as_path: str, n: int = 3
                 for g in worst if g["parts"][key] < 0]
     found = [(cost, m, g) for g in games for m, cost, keys in g["deaths"] if key in keys]
     found.sort(key=lambda x: -x[0])
-    return [{"match_id": g["match_id"], "url": f"/games/{g['match_id']}?as={as_path}",
+    return [{"match_id": g["match_id"], "url": review_url(g, as_path, m),
              "champion": gd.champion(g["champion"]).name, "when": g["t"].strftime("%b %d"),
              "clock": m.get("clock"), "text": m.get("text", ""), "cost": round(cost, 1)}
             for cost, m, g in found[:n]]
@@ -249,12 +275,18 @@ def build(conn: psycopg.Connection, gd: GameData, puuid: str, model, norms: dict
     focus = next((c for c in ranked if c["key"] == choice), None) or (options[0] if options else None)
     role = Counter(g["role"] for g in games[-recent:]).most_common(1)[0][0]
     out: dict[str, Any] = {"games": min(recent, len(games)), "season_games": len(games),
-                           "role": POSITIONS.get(role, ""), "options": options, "focus": None}
+                           "role": POSITIONS.get(role, ""), "recurring": recurring(games, role, as_path), "options": options, "focus": None}
     if focus is None:
         best = min(ranked, key=lambda c: c["excess"])
         out["clean"] = {"name": best["name"], "excess": round(best["excess"], 1)}
         return out
     goal = target(focus)
+    key = focus["key"]
+    def met(block):
+        return sum(_cost(g, key) <= goal["cost"] for g in block)
+    out["check"] = dict(recent=met(games[-5:]), before=met(games[-10:-5]) if len(games)>=10 else None,
+                        repeated=sum(g["habits"][key][0] > 0 for g in games[-10:]) if key not in PARTS else None,
+                        n=min(10,len(games)))
     pts = blocks(games, focus["key"], habit_norms, part_norms)
     moved = trend([_cost(g, focus["key"]) for g in games])
     if focus["kind"] == "part" and "last" in moved:       # say it as Swing, the sign the text uses
