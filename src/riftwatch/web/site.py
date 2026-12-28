@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import threading
 import time
 from datetime import UTC, datetime
@@ -91,9 +92,20 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
 
     threading.Thread(target=warm, name="game-data", daemon=True).start()
 
+    from riftwatch.web import seo
+
+    base = seo.origin(os.getenv("SITE_DOMAIN", ""))
+    seo.register(app, base, game_data)
+
     def render(template: str, status: int = 200, **ctx) -> HTMLResponse:
         region = ctx.pop("region", None) or "na"
         ctx.setdefault("positions", list(gamedata.POSITIONS.items()))
+        ctx["canonical"] = seo.canonical(base, template, ctx.get("champ")) if status == 200 else ""
+        ctx["noindex"] = status != 200 or template in {
+            "profile.html", "game.html", "player_champion.html", "recap.html", "multi.html", "compare.html"
+        }
+        if template == "draft.html" and ctx.get("me"):
+            ctx["noindex"] = True
         html = env.get_template(template).render(
             regions=REGIONS, region=region, gd=game_data(), asset_version=_asset_version(), **ctx)
         return HTMLResponse(html, status_code=status)
@@ -286,6 +298,12 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
 
     draft_assistant.register(app, pool=pool, game_data=game_data, render=render, win_model=win_model,
                              models_dir=services.settings.models_dir)
+
+    @app.get("/lol-match-review", response_class=HTMLResponse)
+    def match_review_guide() -> HTMLResponse:
+        from riftwatch.web import views
+
+        return render("match_review.html", nav="about", sw=views.review_example())
 
     @app.get("/swing/method", response_class=HTMLResponse)
     def swing_method() -> HTMLResponse:

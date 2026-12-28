@@ -26,6 +26,7 @@ services:
     build: .
     env_file: .env
     environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:-}
       RIFTWATCH_DATABASE_URL: postgresql://riftwatch:${POSTGRES_PASSWORD:-riftwatch}@db:5432/riftwatch
       # Set to your reverse proxy's address so visitor limits see real client addresses.
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}

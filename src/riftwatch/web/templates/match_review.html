@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% from "_macros.html" import search_form %}
+{% block title %}OP.GG and U.GG alternative for LoL match reviews | RiftWatch{% endblock %}
+{% block description %}Review a League of Legends loss by tracking win probability, comparing your lane at the same rank and choosing one play to practise next game.{% endblock %}
+{% block content %}
+<main class="container review" itemscope itemtype="https://schema.org/Article">
+  <meta itemprop="author" content="RiftWatch">
+  <meta itemprop="description" content="Find the turning point in a ranked game and practise a better decision.">
+  <div class="page-title">
+    <h1 itemprop="headline">Where did your game turn?</h1>
+    <p>If you already check your KDA or build on OP.GG or U.GG, try reviewing one decision from your last match. Start with your Riot ID and open a game from your match history.</p>
+  </div>
+  {{ search_form(regions, 'auto', big=True) }}
+  <h2>Start with the largest swing</h2>
+  <p>In this example, Blue loses 23 percentage points of win chance in one fight. Jump to 24:00, then choose <b>1 min earlier</b> to see how the teams stood before Baron. Select another key play or tap its number on the chart to compare.</p>
+  <div class="panel review-example">
+    <h3>Example match &middot; Blue win chance</h3>
+    {% include "_win_review.html" %}
+  </div>
+  <p>The drop tells you where to rewind. It doesn't tell you who was at fault. <a href="/swing/method">How Swing estimates win probability</a></p>
+  <h2>Look one minute earlier</h2>
+  <p>Check the gold gap before the fight. If you were already behind, compare your farm and experience with players at your rank in the same role. If you were even, check who was alive when your team started Baron.</p>
+  <h2>Compare a decision with high-elo play</h2>
+  <p>Open the game from your profile and choose High Elo Comparison. Select a Revisit moment to see the alternative that the model ranked first. Check the gold lead, nearby players and objective timers before deciding whether that alternative made sense for your champion.</p>
+  <p>Use the event menu to jump to purchases, objectives and fights involving you. Dots show positions from timeline snapshots. Movement between them and dashed trails are estimates. Rewinds cannot show exact ability use or what you could see through fog of war.</p>
+  <h2>Pick one change for the next game</h2>
+  <p>For example, if you started Baron while your jungler was dead, check the respawn timer before the next objective call. After the game, review that decision even if you won.</p>
+  <p><a href="/draft">Plan your next draft</a> &middot; <a href="/champions">Explore champion stats</a> &middot; <a href="/swing">See Swing by role</a></p>
+</main>
+{% endblock %}

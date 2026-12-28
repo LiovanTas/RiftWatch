@@ -10,6 +10,7 @@ background job or an explicit POST, so opening a page never waits on Riot or the
 from __future__ import annotations
 
 import json
+from time import perf_counter
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -67,6 +68,36 @@ CONTENT_SECURITY_POLICY = (
 CSP_EXEMPT = ("/api/docs", "/api/openapi.json")
 
 
+def check_database(pool):
+    """Return a bounded readiness failure without disclosing connection details."""
+    from psycopg import Error
+    from psycopg_pool import PoolClosed, PoolTimeout
+    try:
+        with pool.connection(timeout=2) as conn, conn.transaction():
+            conn.execute("SET LOCAL statement_timeout = '1500ms'")
+            conn.execute("SELECT 1")
+    except (Error, PoolClosed, PoolTimeout) as exc:
+        raise HTTPException(503, "Database unavailable", headers={"Retry-After":"5"}) from exc
+
+
+def _workspace_status(state):
+    """Record only a development server lifecycle event. No account or network data."""
+    from datetime import datetime, timezone
+    from pathlib import Path
+    project = Path(__file__).resolve().parents[3]
+    if not (project.parent / "Workspace-RiftWatch.cmd").is_file():
+        return
+    target = project / "out" / "workspace-status.json"
+    try:
+        target.parent.mkdir(exist_ok=True)
+        temp = target.with_suffix(".tmp")
+        temp.write_text(json.dumps(dict(state=state, utc=datetime.now(timezone.utc).isoformat())),
+                        encoding="utf8")
+        temp.replace(target)
+    except OSError:
+        pass
+
+
 class SecurityHeaders:
     """Plain ASGI middleware (not BaseHTTPMiddleware), so streamed coaching passes through
     untouched."""
@@ -85,9 +116,12 @@ class SecurityHeaders:
             response = JSONResponse({"error": "cross-site requests aren't accepted"}, status_code=403)
             return await response(scope, receive, send)
 
+        started = perf_counter()
+
         async def send_with_headers(message):
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
+                headers.append("server-timing", f"app;dur={(perf_counter()-started)*1000:.1f}")
                 for name, value in SECURITY_HEADERS:
                     headers.setdefault(name, value)
                 if not scope.get("path", "").startswith(CSP_EXEMPT):
@@ -304,7 +338,16 @@ def create_app(
 
             threading.Thread(target=keep_tiers_warm, name="warm-tiers", daemon=True).start()
         services.jobs.start()
+        if owns_pool:
+            _workspace_status("Application startup completed")
+            from riftwatch.web import collection
+            collection.start(settings, api, stop)
+            from riftwatch.web.coverage import workspace_check
+            threading.Thread(target=workspace_check, args=(pool,), name="workspace-coverage",
+                             daemon=True).start()
         yield
+        if owns_pool:
+            _workspace_status("Application shutting down")
         stop.set()
         services.jobs.shutdown()
         if owns_pool:
@@ -392,10 +435,13 @@ def create_app(
 
     # -- routes -----------------------------------------------------------------------------
 
+    @app.get("/api/live", include_in_schema=False)
+    async def live() -> dict[str, bool]:
+        return {"ok": True}
+
     @app.get("/api/health")
     def health() -> dict[str, Any]:
-        with pool.connection() as conn:
-            conn.execute("SELECT 1")
+        check_database(pool)
         return {"ok": True, "version": __version__, "riot_api": api is not None,
                 "llm_coach": coach is not None}
 

@@ -1626,3 +1626,84 @@ RiftWatch isn't endorsed by Riot Games and doesn't reflect the views or opinions
 Games or anyone officially involved in producing or managing Riot Games properties. Riot
 Games, and all associated properties are trademarks or registered trademarks of Riot Games,
 Inc.
+
+### Public search and match review
+
+Set `SITE_DOMAIN` to the bare production hostname (without a scheme or path) in the
+environment used by the web server or Docker Compose. Recreate the web service after
+changing this setting. Confirm that HTTPS works and that `/robots.txt` points to
+`/sitemap.xml` on the intended host before submitting the sitemap in Search Console.
+Without a valid hostname the service omits canonical URLs and returns 404 for the sitemap.
+The sitemap lists reference pages and champion pages. Player and match pages carry
+a noindex directive. These indexing preferences do not restrict access to the pages.
+
+The example at `/lol-match-review` uses an illustrative series with a 23 percentage
+point change at 24:00. On a real game, open Win chance and use the slider, arrow
+keys or turning point button to inspect the estimate at a particular time.
+
+### Compare Swing candidates
+
+Run `python tools/compare_swing.py out/ml/winprob_dataset_v7.npz` with the project
+environment and a trusted local catalog beside the dataset. This is a reduced
+experiment with two networks per ensemble, a fixed penalty and 7,500 games by
+default. It compares both state and stacked candidates with and without objective
+constraints. It never replaces the deployed model. Use calibration games for
+selection. Keep the test split for reporting and use fresh games to validate
+any follow-up changes. Each objective can produce two team perspectives.
+
+To collect ranked timelines, run `python tools/collect_ranked.py` from the project
+root with the database running. The target is 200,000 ranked timelines across
+patches. Create `out/stop-collection` for a stop after the current batch. Remove
+the marker before resuming. Do not start another copy while a job is active.
+
+The December 22, 2026 v7 pilot used 1,125 test games out of 7,500 and 48,230
+objective perspectives. The constrained stacked candidate scored 0.29% backwards
+compared with 24.61% for the unconstrained stacked candidate. Both rounded to
+0.5062 log loss. Expected calibration error rose from 0.0116 to 0.0125.
+These are pilot measurements. The deployed wp4 artifact was not evaluated or
+replaced by this run.
+
+### Match honours and wp6
+
+Match history and the scoreboard use the same ten participant rows. MVP and ACE
+go to the highest performance score on the winning and losing teams. Ties use
+the lower participant ID, including in season recaps. Remakes and incomplete
+scoreboards receive no honours. Select a contribution tag for the underlying
+numbers. A player can show up to two in the priority order below.
+
+| Tag | Requirement |
+| --- | --- |
+| Untouchable | Zero deaths and at least eight kills plus assists |
+| Vision leader | Team-high vision, at least 15 total and 1.5 per minute |
+| Damage carry | Team-high damage to champions and at least 30% of team damage |
+| Playmaker | Team-high assists, at least ten |
+| Finisher | Team-high kills, at least ten |
+| Always there | At least 75% kill participation in a team with ten or more kills |
+| Farm leader | Team-high CS, at least 8 per minute over ten or more minutes |
+
+Tied leaders can share contribution tags. Players without a qualifying tag or
+honour see their score rank within their team. These are descriptive rules,
+independent of the win probability network.
+
+New wp6 training runs compare phase Platt scaling against two monotone splines
+when the calibration split has at least 1,000 games. Two-fold cross-fitting by
+game selects the lowest log loss for each network. SmoothSpline uses four times
+the regularization of the first spline. Each spline uses positive
+slopes, a penalty toward the original log odds, and a penalty on differences
+between neighbouring game phases. Smaller datasets use the previous curve.
+Existing artifacts retain their original calibration until explicitly retrained.
+
+Reproduce the reduced experiment in a separate directory with
+`python tools/evaluate_calibration.py out/ml/winprob_dataset_v7.npz --candidate-dir out/wp6-pilot`.
+Use the same frozen v7 file to reproduce the split. The script excludes the
+7,500 games from the prior pilot, trains two 32/16-unit networks on 13,537 games,
+and uses 2,901 each for calibration and testing. All curves see identical raw
+predictions. Phase Platt, spline and SmoothSpline respectively scored 0.504598,
+0.504426 and 0.504407 test log loss. Calibration error at minute 30 and later
+was 0.02196, 0.01918 and 0.01755. The paired game bootstrap interval for
+the change between splines includes zero. SharedSpline is an offline comparison only. These are small offline differences. Compare the
+full model on newly collected games before replacing the deployed artifact.
+
+In Win chance, select a key play or tap a numbered chart marker. The controls
+show the change in Blue's chances and let you compare the play with the state
+one minute earlier. The public /lol-match-review example uses illustrative data.
