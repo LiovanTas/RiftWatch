@@ -1,5 +1,142 @@
 # RiftWatch roadmap
 
+## Active development order (2026-12-23)
+
+Use the user-supplied nine phases in order. Continue to the next available task
+without waiting for confirmation. Apply verified changes automatically where
+the workspace permits. Keep collection independent. No scraping. Do not promote
+research models based on an offline result alone.
+
+1. Validate data quality and reliability. Next evaluate regional and rank coverage.
+2. Extend RiftScore and evidence-backed honours. Validate role weights and phase scores.
+3. Evaluate sequence models on later patches. Keep calibration separate from action thresholds.
+4. Improve profiles, mobile navigation and accessibility. Preserve filters across visits.
+5. Connect recurring habits, weekly skills and practice goals with the decision review.
+6. Label inferred movement explicitly. Extend recorded event and teamfight breakdowns.
+7. Rank champion pools with shrinkage and check draft recommendations against holdouts.
+8. Track coverage and latency. Add deployment health checks, backups and public guides.
+9. Evaluate offline policies and align authorized local footage with match timelines.
+
+## Working checkpoint (2026-12-27, base 5803bf5)
+
+The development server reads the shared workspace. The installed checkout and
+its long-running training worker are separate. Performance and Progress use
+stored solo matches by role, draft-adjusted phase contributions where covered,
+five-game review links, and explicit sample gates. Death review uses the last
+snapshot before each event. The offline pre-action risk pilot shifts the stored
+outcome label one minute forward to align it with the current snapshot.
+Champion practice and draft pool evidence are role-specific. Compare two picks
+including personal picks. Direct matchup records are descriptive only.
+The 16.24 holdout showed higher Brier loss in every role when the lane term
+was included. Under 30 games is marked as a limited sample. Performance compares minute-15 gold with
+role baselines at 150+ games per champion, independently of RiftScore.
+Run tools/lane_validation.py on the role parquet directory for grouped five-fold
+validation. Of 3,589 paired games per role, 565 to 1,347 qualified. Jungle MAE
+fell from 1,180.8 to 1,129.5 gold. The snapshot files lack chronological order.
+tools/collection_coverage.py checks seed yields against completed database
+deltas. Seed tier is not the participant rank. The ten reconciled batches
+through 66,600 yielded 3,184 games across KR, EUW and NA.
+Dec 27 passed 100,000 ranked timelines toward 200,000. After a rejection,
+web/collection.py retries once per fresh .env save. The replacement key worked.
+The collector report keeps the last verified total during downtime and clears
+obsolete key warnings after successful downloads. Champion board and table
+support same-role comparisons, Wilson intervals, sample filters and shared links
+(champions.html, tier.js, site.css). 204 regression checks passed, 60 skipped.
+Chromium fixtures passed at 360 and 1440 px.
+Profile map filters now recalculate zone shares for the selected phase and
+event type, with a density view and distinct game counts (mapview.py, site.js,
+site.css, profile.html, test_map_filters.py). Live HTTP checks timed out.
+Teamfight review now shows credited K/D/A, kill order and both teams' shutdown
+gold. Only complete ten-player snapshots within 65 seconds of the fight boundaries
+support the map-wide lead comparison. The 23 focused tests passed including
+Chromium at 360 and 1440 px (mapview.py, site.js, site.css, test_fight_review.py).
+Phase 7, champion items 1-10 (stats/champions.py, web/site.py, champion,
+tier and matchup templates, tier.js, site.css). Regional filters, purchase-based
+build pairs, opponent first items, six-rune combinations, three-level openings,
+minute-15 matchup coverage, counters, duos, a difficulty proxy and one-trick
+cohorts are in the workspace. Recommendations require 20 games and use 40
+prior games. The experience gap compares player averages in sampled histories.
+It is descriptive only. Regression run 219 passed, 60 skipped, including guide,
+region and replay fixtures. Workspace startup confirmed. Live HTTP timed out.
+Phase 7 items 11 and 12 now show median legendary item
+timings, matched damage windows and linked patch records with Wilson ranges
+(stats/champions.py, web/site.py, champion.html, _power_chart.html, _patch_history.html,
+site.css, test_champion_power.py). 35 focused tests passed, 41 skipped. Live HTTP
+timed out. The comparisons are descriptive. Phase 7 item 13 records only match, champion,
+observation time and mastery band from existing solo scouting responses in
+out/scouted-mastery.sqlite3 (scout.py, stats/mastery.py, stats/champions.py,
+web/templates/_mastery.html). No historical backfill. Rates require 20 games
+per band and a reading at least one minute before game end. Next verify real
+scouted matches as they arrive.
+Dec 27, base 5803bf5. Phase 7 items 14-15 and draft items 1-8 now include
+practice suggestions, a three-pick role pool, team strengths and gaps, damage
+mix, engage and disengage clues, frontline, CC, duration splits, pairings and
+counter records (web/draft_lab.py, web/draft.py, web/site.py, draft.html,
+draft.js, site.css and tests/test_draft_lab.py). Loaded 60,000 observations
+and 173 spell kits. These descriptive indicators stay outside model scoring.
+Draft suite and regressions 94 passed, 43 skipped. Browser fixtures covered
+360 and 1440 px. Verified a live mid draft with Ornn and Xerath in the in-app
+browser.
+
+2026-12-27 draft and design checkpoint
+- draft_lab, pregame, draft and draft.js show side-averaged minute-zero estimates
+  for complete covered lineups, conditional fight plans and personal pool fit.
+  Estimates stay separate from rankings. Installed model recognized 173 champions.
+- Header, footer, match rows and site CSS/JS update branding, type, spacing,
+  both themes, cards, focus/touch explanations and portrait/item fallbacks.
+- 79 passed, 43 skipped. Browser fixtures at 360 and 1440 px included both
+  partial and full drafts. Direct localhost check timed out after startup.
+- Navigation checkpoint 2026-12-27 against 5803bf5. Changed static/site.js,
+  static/site.css, base, _header, error and profile templates. Added motion
+  preferences, retry and recovery actions, mobile navigation, dialog focus
+  handling and region-filtered autocomplete with device fallback.
+- tests/test_navigation.py covers 320, 390, 861 and 1440 px. Regression suite
+  71 passed, 41 skipped. Fixture screenshots checked. Local HTTP timed out.
+- Next review recent searches and favorites, then sharing and saved filters.
+40 targeted tests passed, 42 skipped. Live PostgreSQL evaluation completed.
+Run tools/coverage_report.py for the cached validation (web/coverage.py).
+At 100,066 timelines, training on 16.21-23 and testing on blue side in 16.24
+reduced minute-15 MAE by 24.0 to 35.2 gold vs even. Compared with the pooled
+model, a seed-tier adjustment helped only TOP (+1.1 gold), worsening the
+other four roles by 0.2 to 0.6 gold. Keep pooled weights. Seed tier describes
+the player used to sample each match. Lane checks refresh on patch window
+changes or at each additional 100k timelines on workspace startup.
+web/rating_check.py
+compared base weights vs equal weighting for the next recorded same-role win
+on 43,132 player-role pairs. AUC differences below .002 in all roles. Keep
+RiftScore descriptive and unchanged. Both holdouts cache by patch window.
+Performance champion practice uses prior five valid games and latest five,
+with role-specific suggestions and example links (_performance.html, performance.py).
+Performance tracks three five-game blocks. Plan links repeated habits to
+recorded pre-death snapshots. Map replay lists objectives after fights.
+The dated ExtraTrees pilot used 318 games for training on 16.22, 135 for
+tuning on 16.23, and 180 for testing on 16.24. Macro F1 rose for all roles
+and accuracy fell by 0.6 to 0.9 percentage points. Production unchanged.
+The local training dashboard shows the two experiments and log freshness.
+The development server runs the action pilot only when out/run-action-pilot
+exists before startup. It consumes the marker and saves aggregate results only.
+Run tools/database_backup.py from the installed checkout for a space check.
+Use --create to dump to out/database-backups and verify the archive with
+pg_restore. Use --verify PATH to recheck an archive. This does not test a restore.
+Use --restore-drill PATH for a network-isolated disposable PostgreSQL 17
+restore and check for orphan timelines. Simulated tests only. Docker pipe
+access denied here and no local archive was available.
+The workspace collector runs only with out/collect-ranked.enabled and no stop
+flags. It shares the existing PostgreSQL lock, checks .env every 15 seconds
+after rejection, and writes sanitized collection-status.json and aggregate logs.
+Keep Workspace-RiftWatch running. Progress now refreshes the stored total on
+regional updates at most every 30 seconds and counts feature extraction steps.
+Phase 9 reran tools/policy_pilot.py across all roles on the undated early
+snapshot dataset (3,137 fit games and 785 test games). Effective game counts
+604 to 720. No stable direction across propensity floors 5%, 10%, 15%, 20%.
+The local training report displays the sensitivity checks. No model promotion.
+Replay alignment rejects flat curves, high errors and competing offsets.
+Synthetic tests passed. Validate thresholds on authorized clips before use
+for training. Unaligned JSON uses video time explicitly.
+The 180-game calibration pilot reduced loss for jungle and support, raised
+loss for top and middle and left bottom unchanged. No promotion. Validate
+on another patch and repeat the restore drill when Docker access is available.
+
 ## What we borrow from existing stat sites
 
 Looked at op.gg and lolalytics (Sept 2026, patch 16.19) to decide what "rank-matched" and

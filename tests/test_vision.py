@@ -378,3 +378,24 @@ def test_lane_depth_and_base_from_map_position():
     assert minimap.depth((0.5, 0.5), "red") == pytest.approx(0)
     assert minimap.depth((0.7, 0.7), "blue") > 0 > minimap.depth((0.7, 0.7), "red")
     assert minimap.in_base((0.95, 0.9), "red") and not minimap.in_base((0.95, 0.9), "blue")
+
+
+def test_uninformative_replay_clocks_stay_in_video_time():
+    from riftwatch.vision.video import align,VisionReport
+    flat=dict.fromkeys(range(180),1.)
+    assert align(flat,flat) is None
+    repeating={i:(i%15)/15 for i in range(200)}
+    assert align(repeating,repeating) is None
+    assert VisionReport(None,0,None,[]).to_json()["time_basis"]=="video"
+
+
+def test_replay_alignment_prefers_full_trace_and_rejects_bad_match():
+    from riftwatch.vision.video import align,VisionReport
+    rng=np.random.default_rng(9)
+    video=dict(enumerate(rng.uniform(.1,.9,300)))
+    game={i+100:v+.01 for i,v in video.items()}
+    game.update({i:video[240+i] for i in range(60)})
+    result=align(video,game)
+    assert result.offset==100 and result.overlap==300
+    assert VisionReport(result,1,1,[]).to_json()["time_basis"]=="game"
+    assert align(video,dict(enumerate(rng.uniform(.1,.9,300)))) is None

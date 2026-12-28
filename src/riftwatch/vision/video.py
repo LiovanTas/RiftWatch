@@ -156,7 +156,7 @@ def align(video: dict[int, float], game: dict[int, float],
         vs[s - v0] = x
     for s, x in game.items():
         gs[s - g0] = x
-    best: Alignment | None = None
+    candidates = []
     # game second = video second + offset; slide over every offset with enough overlap.
     for offset in range(g0 - v1, g1 - v0 + 1):
         lo, hi = max(v0, g0 - offset), min(v1, g1 - offset)
@@ -164,13 +164,28 @@ def align(video: dict[int, float], game: dict[int, float],
             continue
         a = vs[lo - v0:hi - v0 + 1]
         b = gs[lo + offset - g0:hi + offset - g0 + 1]
-        ok = ~np.isnan(a) & ~np.isnan(b)
+        ok = np.isfinite(a) & np.isfinite(b)
         n = int(ok.sum())
         if n < min_overlap:
             continue
         mae = float(np.abs(a[ok] - b[ok]).mean())
-        if best is None or mae < best.mae:
-            best = Alignment(offset, n, mae)
+        candidates.append(Alignment(offset,n,mae))
+    if not candidates:
+        return None
+    # Avoid an accidentally perfect short match at the edge of a much longer recording.
+    longest=max(c.overlap for c in candidates)
+    viable=[c for c in candidates if c.overlap>=.60*longest]
+    best=min(viable,key=lambda c:(c.mae+.025*(1-c.overlap/longest),-c.overlap))
+    if best.mae>.08:
+        return None
+    # A second plausible clock far from this one usually means a repeating pattern.
+    if any(abs(c.offset-best.offset)>4 and c.overlap>=.8*best.overlap
+           and c.mae<=best.mae+.008 for c in viable):
+        return None
+    paired=np.array([(x,game[t+best.offset]) for t,x in video.items()
+                     if t+best.offset in game and np.isfinite(x) and np.isfinite(game[t+best.offset])])
+    if np.min(paired.std(axis=0))<.03:
+        return None
     return best
 
 
@@ -191,6 +206,7 @@ class VisionReport:
     def to_json(self) -> dict:
         a = self.alignment
         return {
+            "time_basis": "video" if a is None else "game",
             "alignment": None if a is None else {"offset_s": a.offset, "overlap_s": a.overlap,
                                                  "mae": round(a.mae, 4)},
             "own_bar": {"coverage": round(self.own_coverage, 3),
