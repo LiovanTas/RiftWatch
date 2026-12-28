@@ -198,7 +198,7 @@ def cmd_ml_train(settings: Settings, args: argparse.Namespace) -> int:
     return 0
 
 
-DATASET_FILE = "winprob_dataset_v6.npz"     # the games read for the win-probability model, saved
+DATASET_FILE = "winprob_dataset_v7.npz"     # the games read for the win-probability model, saved
 
 
 def _winprob_dataset(settings: Settings, args: argparse.Namespace):
@@ -211,7 +211,7 @@ def _winprob_dataset(settings: Settings, args: argparse.Namespace):
     from riftwatch.winprob import model as wp
 
     # v5: Baron and Elder buffs counted by holder (and the Elder read at all), match ids kept;
-    # v6: momentum inputs
+    # v6: momentum inputs; v7: every take's before and after states (for wp5's paired networks)
     cache = Path(settings.models_dir).parent / DATASET_FILE
     catalog_file = cache.with_suffix(".catalog.joblib")
     limit = getattr(args, "limit", None)
@@ -550,6 +550,9 @@ def cmd_crawl(settings: Settings, args: argparse.Namespace) -> int:
         for tier in baseline_crawl.HIGH_ELO_TIERS:
             if tier in apex:
                 print(f"  {tier:<12} {apex[tier]}")
+    if any((r.error or "").startswith("RiotAuthError:") for r in reports):
+        print("Riot rejected the key. Save a valid RIOT_API_KEY in .env before resuming.")
+        return 3
     return 0 if not any(r.error for r in reports) else 1
 
 
@@ -1208,7 +1211,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("crawl", help="sample ladder games from each tier for baselines")
     _add_region(p)
     p.add_argument("--regions", help="crawl several regions at once, e.g. na,euw,kr")
-    p.add_argument("--tiers", help="comma list, e.g. GOLD,PLATINUM (default: Iron..Master)")
+    p.add_argument("--tiers", help="comma list, e.g. GOLD,PLATINUM (default: Challenger, Grandmaster and Iron..Master)")
     p.add_argument("--high-elo", action="store_true", help="Challenger, Grandmaster and Master")
     p.add_argument("--players", type=int, default=2, help="players per division (default 2)")
     p.add_argument("--matches", type=int, default=5, help="ranked games per player (default 5)")

@@ -7,14 +7,13 @@ the network that the game is symmetric). Label: whether that team won.
 Model: a small multilayer perceptron (scikit-learn MLPClassifier, two hidden layers, ReLU,
 stopped on held-out games) on standardised inputs, then calibration (a logistic curve on its
 log-odds whose slope and offset change smoothly with the minute, so small changes still count
-and the late game gets its own curve) on other held-out games, so a "70%" means 70%. Games, not
+and the late game gets its own curve, or a regularized monotone spline from wp6) on separate games, so a "70%" means 70%. Games, not
 rows, are split into train / calibration / test, so no minute of a test game was seen in
 training. ``cross_validate`` tests every game once instead, for comparing versions.
 
-Four versions are trained on the same split; each network is stopped on held-out training
-games, and the version kept is the best on every game none of them trained on (calibration and
-test games, each half calibrated on the other half), with its improvement over the game-state
-network and a 95% interval from resampling games:
+Each candidate stops on held-out training games. Two-way cross-fitting on calibration
+games selects the candidate and estimates paired differences with a game bootstrap.
+Test games contribute only to reporting.
 
   * state -- the 29 inputs of the first model: gold, XP, kills, objectives, who's alive
   * + items and composition -- each team's finished items by what they give, and its
@@ -32,6 +31,9 @@ network and a 95% interval from resampling games:
 The richer network is ten networks averaged (from wp4, each trained on a resample of the
 training games, so they differ as models trained on other games would). How far they disagree
 about a moment is its uncertainty (``WinModel.blue_members``), shown as a ± on big moments.
+From wp5 each is also taught that a tower, dragon, Baron or other take can't lower the taker's
+chance (``paired.PairedMLP``, on every take in its training games), and the logistic layer's
+momentum weights for kills and towers can't be negative.
 
 All of them are measured against a baseline that only knows the gold lead and the minute
 (logistic regression). At prediction time both teams' sides are asked and averaged, so the
@@ -48,6 +50,7 @@ from typing import Any
 
 import numpy as np
 
+from riftwatch.winprob.calibration import SmoothSpline, SplineCalibration
 from riftwatch.winprob.state import (BASE_FEATURES, CLASSES, FULL_FEATURES, ITEM_FLAGS, MOMENTUM_FEATURES,
                                      RICH_FEATURES, VISION_FEATURES, Catalog, Replay)
 
@@ -55,7 +58,7 @@ DIRNAME = "winprob"
 MODEL_FILE = "model.joblib"
 METRICS_FILE = "metrics.json"
 CV_FILE = "cv.json"
-VERSION = "wp4"
+VERSION = "wp6"
 LAYERS = (64, 32)
 ALPHAS = (1e-4, 1e-3, 1e-2)         # weight penalties tried for each version
 MAX_EPOCHS, PATIENCE = 40, 4
@@ -118,13 +121,46 @@ def build_catalog(conn, gd, log=print) -> Catalog:
     return cat
 
 
-def load_dataset(conn, catalog: Catalog, limit: int | None = None, log=print) -> dict[str, np.ndarray]:
+# Takes the network is taught can't lower the taker's chance (``paired.PairedMLP``). Kills
+# aren't among them: they never went the wrong way, and there are three times as many.
+PAIR_KINDS = ("tower", "inhibitor", "Dragon", "Elder", "Baron", "Herald", "Voidgrubs")
+
+
+def take_pairs(replay: Replay) -> tuple[list, list, list[int], list[int]]:
+    """For every structure and objective taken in a game, the state just before and just after
+    (as Swing scores it), from each side, ordered so the second should score higher: the
+    taker's after above its before, the other side's before above its after. Returns (lower
+    rows, higher rows, kind index into ``PAIR_KINDS``, the side whose view it is)."""
+    from riftwatch.winprob.sanity import kind_of
+    from riftwatch.winprob.swing import event_states
+
+    lo, hi, kinds, sides = [], [], [], []
+    for i, e in enumerate(replay.events):
+        k = kind_of(e)
+        if k is None or k[0] not in PAIR_KINDS:
+            continue
+        kind, taker = k
+        before, after = event_states(replay, i)
+        for side, b, a in ((100, before[0], after[0]), (200, before[1], after[1])):
+            first, second = (b, a) if side == taker else (a, b)
+            lo.append([first.get(f, 0.0) for f in FULL_FEATURES])
+            hi.append([second.get(f, 0.0) for f in FULL_FEATURES])
+            kinds.append(PAIR_KINDS.index(kind))
+            sides.append(side)
+    return lo, hi, kinds, sides
+
+
+def load_dataset(conn, catalog: Catalog, limit: int | None = None, log=print,
+                 pairs: bool = True) -> dict[str, np.ndarray]:
     """Every stored game with a timeline at every minute from both sides: inputs (all of
     FULL_FEATURES), labels, game index, minute and each side's champions; ``match_ids[g]`` is
-    game ``g``'s match."""
+    game ``g``'s match. With ``pairs``, also every take's before and after states
+    (``take_pairs``): ``pair_lo``, ``pair_hi``, ``pair_games``, ``pair_kind`` and the viewing
+    side's champions (``pair_own``, ``pair_enemy``)."""
     sql = GAME_SQL + """ JOIN matches m USING (match_id)
          WHERE m.queue_id IN (420, 440) ORDER BY match_id""" + (f" LIMIT {int(limit)}" if limit else "")
     xs, ys, games, minutes, own, enemy, match_ids = [], [], [], [], [], [], []
+    p_lo, p_hi, p_games, p_kind, p_own, p_enemy = [], [], [], [], [], []
     started = time.monotonic()
     with conn.transaction(), conn.cursor(name="winprob_dataset") as cur:   # server-side, streamed
         cur.itersize = 200
@@ -143,26 +179,55 @@ def load_dataset(conn, catalog: Catalog, limit: int | None = None, log=print) ->
                     minutes.append(state["minute"])
                     own.append(state["_own"])
                     enemy.append(state["_enemy"])
+            if pairs:
+                lo, hi, kinds, sides = take_pairs(replay)
+                if kinds:
+                    team = {t: [champions.get(p, 0) for p in (range(1, 6) if t == 100 else range(6, 11))]
+                            for t in (100, 200)}
+                    p_lo.append(np.asarray(lo, dtype=np.float32))
+                    p_hi.append(np.asarray(hi, dtype=np.float32))
+                    p_games += [g] * len(kinds)
+                    p_kind += kinds
+                    p_own += [team[s] for s in sides]
+                    p_enemy += [team[300 - s] for s in sides]
             if g and g % 1000 == 0:
                 log(f"  {g:,} games read ({time.monotonic() - started:.0f}s)")
-    return {"X": np.asarray(xs, dtype=np.float32), "y": np.asarray(ys, dtype=np.float32),
-            "games": np.asarray(games), "minutes": np.asarray(minutes, dtype=np.float32),
-            "own": np.asarray(own, dtype=np.int16), "enemy": np.asarray(enemy, dtype=np.int16),
-            "match_ids": np.asarray(match_ids, dtype=str)}
+    out = {"X": np.asarray(xs, dtype=np.float32), "y": np.asarray(ys, dtype=np.float32),
+           "games": np.asarray(games), "minutes": np.asarray(minutes, dtype=np.float32),
+           "own": np.asarray(own, dtype=np.int16), "enemy": np.asarray(enemy, dtype=np.int16),
+           "match_ids": np.asarray(match_ids, dtype=str)}
+    if pairs:
+        width = len(FULL_FEATURES)
+        out.update({"pair_lo": np.concatenate(p_lo) if p_lo else np.zeros((0, width), np.float32),
+                    "pair_hi": np.concatenate(p_hi) if p_hi else np.zeros((0, width), np.float32),
+                    "pair_games": np.asarray(p_games, dtype=np.int64), "pair_kind": np.asarray(p_kind, dtype=np.int8),
+                    "pair_own": np.asarray(p_own, dtype=np.int16).reshape(-1, 5),
+                    "pair_enemy": np.asarray(p_enemy, dtype=np.int16).reshape(-1, 5)})
+    return out
 
 
-def _fit(design_train, y_train, design_val, y_val, layers, alpha, log=print, seed: int = 7):
+def _fit(design_train, y_train, design_val, y_val, layers, alpha, log=print, seed: int = 7,
+         pairs=None, pair_weight: float = 0.0):
     """Train a network one epoch at a time and keep the epoch with the lowest log loss on
     validation *games*. scikit-learn's own early stopping holds out random rows, which come
     from the same games as the training rows: a network that memorises each game's outcome
-    from its champions and items looks fine there and fails on new games."""
+    from its champions and items looks fine there and fails on new games. With ``pairs``
+    (lower, higher network inputs) and a ``pair_weight``, a take scored the wrong way adds to
+    the loss (``paired.PairedMLP``)."""
     import copy
 
     from sklearn.metrics import log_loss
     from sklearn.neural_network import MLPClassifier
 
-    net = MLPClassifier(hidden_layer_sizes=layers, activation="relu", alpha=alpha, batch_size=1024,
-                        learning_rate_init=1e-3, random_state=seed)
+    kwargs = dict(hidden_layer_sizes=layers, activation="relu", alpha=alpha, batch_size=1024,
+                  learning_rate_init=1e-3, random_state=seed)
+    if pairs is not None and pair_weight:
+        from riftwatch.winprob.paired import PairedMLP
+
+        net = PairedMLP(**kwargs).set_pairs(*pairs, weight=pair_weight, margin=PAIR_MARGIN, batch=PAIR_BATCH,
+                                            seed=seed)
+    else:
+        net = MLPClassifier(**kwargs)
     best, best_loss, bad, epochs = None, float("inf"), 0, 0
     for epoch in range(MAX_EPOCHS):
         net.partial_fit(design_train, y_train, classes=np.array([0.0, 1.0]))
@@ -295,9 +360,9 @@ class Beta(Platt):
 # tested once, the clock-aware one halved the error after 30 minutes (0.0104 to 0.0053) at the
 # same log loss; beta changed nothing; one curve per rank lost 0.0006 log loss (outside noise:
 # with ~250 calibration games a rank it fits noise), one per region gained nothing.
-CALIBRATIONS = {"platt": Platt, "beta": Beta, "phase": PhasePlatt}
+CALIBRATIONS = {"platt": Platt, "beta": Beta, "phase": PhasePlatt, "spline": SplineCalibration}
 GROUP_CALIBRATIONS = {"phase_rank": GroupPhasePlatt, "phase_region": GroupPhasePlatt}
-CALIBRATOR = PhasePlatt         # the one train() fits
+CALIBRATOR = PhasePlatt         # default for small samples and fallback on failed fits
 
 
 def _held_out_losses(raw: np.ndarray, y: np.ndarray, games: np.ndarray, minute: np.ndarray | None = None,
@@ -315,6 +380,28 @@ def _held_out_losses(raw: np.ndarray, y: np.ndarray, games: np.ndarray, minute: 
     p = np.clip(out, 0.001, 0.999)
     loss = -(y * np.log(p) + (1 - y) * np.log(1 - p))
     return np.bincount(inv, loss), np.bincount(inv)
+
+
+def _choose_calibration(raw, y, games, minutes, forced=None):
+    """Compare out-of-fold log loss only on calibration games. Never consult test labels."""
+    methods = [forced or CALIBRATOR]
+    if forced is None and np.unique(games).size >= 1000:
+        methods.extend((SplineCalibration, SmoothSpline))
+    losses = {}
+    candidates = []
+    for method in methods:
+        try:
+            held = _held_out_losses(raw, y, games, minutes, method)
+            candidate = method().fit(raw, y, minutes)
+        except RuntimeError:
+            if forced is not None or method not in (SplineCalibration, SmoothSpline):
+                raise
+            continue
+        loss = float(held[0].sum() / held[1].sum())
+        losses[method.__name__] = loss
+        candidates.append((loss, candidate, held))
+    _, curve, held = min(candidates, key=lambda item: item[0])
+    return curve, held, losses
 
 
 def _paired(base: tuple, other: tuple, seed: int = 0) -> dict:
@@ -575,9 +662,33 @@ VARIANT_NAMES = {"state": "Game state (gold, kills, objectives, who's alive)",
                  "champions": "+ which champions are playing, in the network",
                  "stacked": "Game state network + a logistic layer for items, composition and champions",
                  "stacked_plus": "Richer game state networks + the logistic layer"}
-STACK_ON = {"stacked": "state", "stacked_plus": "state_plus"}
+STACK_ON = {"stacked": "state", "stacked_plus": "state_plus"}   # "stacked_plus:x" stacks on "state_plus:x"
 ENSEMBLE = {"state_plus": 10}           # networks averaged for these versions
 BAGGED = True                           # all but the first trained on a resample of the training games
+# Networks taught that a take can't lower the taker's chance (from wp5; ``paired.PairedMLP``),
+# by exact name. Each take in the training games that the network scores the wrong way, or the
+# right way by less than PAIR_MARGIN in log-odds, adds weight x the shortfall to the loss. A
+# version named with FREE ("state_plus:free", "stacked_plus:free") is trained without wp5's
+# rules for takes (no pairs, and its logistic layer's momentum weights may go negative), to
+# measure what they cost or gain.
+FREE = ":free"
+PAIR_WEIGHTS = {"state_plus": 1.0}
+PAIR_MARGIN = 0.01
+PAIR_BATCH = 1024                       # takes drawn for every batch of 1,024 moments
+
+
+def _takes_wrong_way(model: WinModel, data: dict[str, np.ndarray], mask: np.ndarray) -> dict[str, float]:
+    """Of the take pairs in ``mask``, the share a version scores the wrong way (the state that
+    should be higher isn't), each side's view on its own, overall and by kind."""
+    lo, hi = (_inputs(model, data[k][mask]) for k in ("pair_lo", "pair_hi"))
+    own, enemy = data["pair_own"][mask], data["pair_enemy"][mask]
+    wrong = model.raw(hi, own, enemy) < model.raw(lo, own, enemy)
+    kinds = data["pair_kind"][mask]
+    out = {"all": round(float(wrong.mean()), 4)} if len(wrong) else {}
+    for i, kind in enumerate(PAIR_KINDS):
+        if (kinds == i).sum() >= 20:
+            out[kind] = round(float(wrong[kinds == i].mean()), 4)
+    return out
 
 
 def _resample(games: np.ndarray, seed: int) -> np.ndarray:
@@ -594,7 +705,7 @@ def train(data: dict[str, np.ndarray], catalog: Catalog | None = None, log=print
     """Train each version on the same split, keep the best on the calibration games, and
     report every version and the baseline on the test games. ``split`` gives the (train,
     calibration, test) row masks (games split 70/15/15 by default); ``calibrator`` the
-    calibration class (``CALIBRATOR`` by default). With ``keep_models`` it also returns every
+    optional fixed calibration class (otherwise chosen by game-level cross-fitting). With ``keep_models`` it also returns every
     version it trained, by name. ``seed`` starts the networks' random draws (another seed
     shows how much a result is down to one training)."""
     from sklearn.linear_model import LogisticRegression
@@ -604,7 +715,7 @@ def train(data: dict[str, np.ndarray], catalog: Catalog | None = None, log=print
     X_all, y, games, minutes = data["X"], data["y"], data["games"], data["minutes"]
     own, enemy = data.get("own"), data.get("enemy")
     full = X_all.shape[1] == len(FULL_FEATURES)
-    make_cal = calibrator or CALIBRATOR
+    calibration_losses = {}
     train_m, cal_m, test_m = split if split is not None else _split(games)
     # A tenth of the training games, held out to stop each network and pick its penalty.
     rng = np.random.default_rng(11)
@@ -624,20 +735,35 @@ def train(data: dict[str, np.ndarray], catalog: Catalog | None = None, log=print
     def span_mask(lo, hi):
         return (mt >= lo) & (mt < hi)
 
-    held_m = cal_m | test_m                 # every game no version trained on
+    # Cross-fit the calibrator on calibration games only. Test labels must never
+    # influence model selection, even indirectly through calibration.
+    if len(np.unique(games[cal_m])) < 2:
+        raise ValueError("Cross-fitting needs at least two calibration games")
+    if (np.isin(games[test_m], games[train_m | cal_m]).any()
+            or np.isin(games[cal_m], games[train_m]).any()):
+        raise ValueError("Training, calibration and test games must be disjoint")
+    # Takes in the training games (for the networks taught that a take can't hurt the taker)
+    # and in the validation games (to count how often each version still gets one wrong).
+    has_pairs = full and len(data.get("pair_lo", ())) > 0
+    if has_pairs:
+        pair_fit_m = np.isin(data["pair_games"], np.unique(games[fit_m]))
+        pair_val_m = np.isin(data["pair_games"], np.unique(games[val_m]))
+        pair_test_m = np.isin(data["pair_games"], np.unique(games[test_m]))
     results, models, held = [], {}, {}
     for name, feats, identity in variants:
         if (feats is not BASE_FEATURES and not full) or (identity and (catalog is None or own is None)):
             continue
-        if name in STACK_ON:
-            if STACK_ON[name] not in models:
+        base_name = name.split(":")[0]
+        if base_name in STACK_ON:
+            under = STACK_ON[base_name] + name[len(base_name):]
+            if under not in models:
                 continue
             started = time.monotonic()
-            model, layer_c, val_loss = _stack(models[STACK_ON[name]][0], X_all, own, enemy, y, fit_m, val_m, catalog, log)
+            model, layer_c, val_loss = _stack(models[under][0], X_all, own, enemy, y, fit_m, val_m, catalog, log,
+                                              rising=not name.endswith(FREE))
             raw_cal = model.raw(X_all[cal_m], own[cal_m], enemy[cal_m])
-            model.calibrator = make_cal().fit(raw_cal, y[cal_m], minutes[cal_m])
-            held[name] = _held_out_losses(model.raw(X_all[held_m], own[held_m], enemy[held_m]), y[held_m],
-                                          games[held_m], minutes[held_m], make_cal)
+            model.calibrator, held[name], calibration_losses[name] = _choose_calibration(
+                raw_cal, y[cal_m], games[cal_m], minutes[cal_m], calibrator)
             p_cal = model.predict(X_all[cal_m], own[cal_m], enemy[cal_m])
             p_test = model.predict(X_all[test_m], own[test_m], enemy[test_m])
             fit_s = time.monotonic() - started
@@ -645,14 +771,17 @@ def train(data: dict[str, np.ndarray], catalog: Catalog | None = None, log=print
                    "inputs": len(model.state_features) + model.context.coef_.shape[1] - 1,
                    **scores(p_test), "ece": round(_ece(p_test, yt), 4),
                    "calibration_games_log_loss": round(float(log_loss(y[cal_m], p_cal, labels=[0, 1])), 4),
-                   "epochs": models[STACK_ON[name]][2], "alpha": layer_c, "validation_games_log_loss": round(val_loss, 4),
+                   "epochs": models[under][2], "alpha": layer_c, "validation_games_log_loss": round(val_loss, 4),
                    "selection_log_loss": round(float(held[name][0].sum() / held[name][1].sum()), 4),
                    "fit_seconds": round(fit_s, 1),
                    "by_minute": {f"{lo}-{hi if hi < 99 else ''}": scores(p_test, span_mask(lo, hi))["auc"]
                                  for lo, hi in spans if span_mask(lo, hi).sum() > 200}}
-            log(f"  {name:<10} log loss {res['log_loss']:.4f}  AUC {res['auc']:.3f}  ({fit_s:.0f}s, {layer_c})")
+            if has_pairs:
+                res["takes_wrong_way"] = _takes_wrong_way(model, data, pair_val_m)
+            log(f"  {name:<10} log loss {res['log_loss']:.4f}  AUC {res['auc']:.3f}  ({fit_s:.0f}s, {layer_c})"
+                + (f", takes wrong way {res['takes_wrong_way'].get('all', 0):.1%}" if has_pairs else ""))
             results.append(res)
-            models[name] = (model, p_test, models[STACK_ON[name]][2])
+            models[name] = (model, p_test, models[under][2])
             continue
         X = X_all[:, [FULL_FEATURES.index(f) for f in feats]] if full else X_all
         scaler = StandardScaler().fit(X[fit_m])
@@ -662,9 +791,16 @@ def train(data: dict[str, np.ndarray], catalog: Catalog | None = None, log=print
             return X[m], (own[m] if own is not None else None), (enemy[m] if enemy is not None else None)
         started = time.monotonic()
         d_fit, d_val = model.design(*sub(fit_m)), model.design(*sub(val_m))
+        weight = PAIR_WEIGHTS.get(name, 0.0) if has_pairs and not identity else 0.0
+        pair_fit = None
+        if weight:
+            cols = [FULL_FEATURES.index(f) for f in feats]
+            pair_fit = tuple(model.design(data[k][pair_fit_m][:, cols]) for k in ("pair_lo", "pair_hi"))
+            log(f"    {name}: taught on {len(pair_fit[0]):,} takes (each side's view), weight {weight:g}")
         tried = []
         for alpha in ALPHAS:
-            net, val_loss, epochs = _fit(d_fit, y[fit_m], d_val, y[val_m], layers, alpha, seed=seed)
+            net, val_loss, epochs = _fit(d_fit, y[fit_m], d_val, y[val_m], layers, alpha, seed=seed,
+                                         pairs=pair_fit, pair_weight=weight)
             tried.append((val_loss, alpha, epochs, net))
             log(f"    {name}: penalty {alpha:g} -> {val_loss:.4f} on validation games ({epochs} epochs)")
         val_loss, alpha, epochs, network = min(tried, key=lambda t: t[0])
@@ -673,7 +809,8 @@ def train(data: dict[str, np.ndarray], catalog: Catalog | None = None, log=print
             members = [network]
             for s in range(seed + 1, seed + copies):
                 rows = _resample(games[fit_m], s) if BAGGED else np.arange(int(fit_m.sum()))
-                members.append(_fit(d_fit[rows], y[fit_m][rows], d_val, y[val_m], layers, alpha, seed=s)[0])
+                members.append(_fit(d_fit[rows], y[fit_m][rows], d_val, y[val_m], layers, alpha, seed=s,
+                                    pairs=pair_fit, pair_weight=weight)[0])
             network = EnsembleNet(members)
             from sklearn.metrics import log_loss as _ll
 
@@ -682,8 +819,8 @@ def train(data: dict[str, np.ndarray], catalog: Catalog | None = None, log=print
         model.network = network
         fit_s = time.monotonic() - started
         raw_cal = model.raw(*sub(cal_m))
-        model.calibrator = make_cal().fit(raw_cal, y[cal_m], minutes[cal_m])
-        held[name] = _held_out_losses(model.raw(*sub(held_m)), y[held_m], games[held_m], minutes[held_m], make_cal)
+        model.calibrator, held[name], calibration_losses[name] = _choose_calibration(
+            raw_cal, y[cal_m], games[cal_m], minutes[cal_m], calibrator)
         p_cal, p_test = model.predict(*sub(cal_m)), model.predict(*sub(test_m))
         res = {"name": name, "label": VARIANT_NAMES.get(name, name),
                "inputs": len(feats) + (2 * len(catalog.index) if identity else 0),
@@ -694,7 +831,11 @@ def train(data: dict[str, np.ndarray], catalog: Catalog | None = None, log=print
                "fit_seconds": round(fit_s, 1),
                "by_minute": {f"{lo}-{hi if hi < 99 else ''}": scores(p_test, span_mask(lo, hi))["auc"]
                              for lo, hi in spans if span_mask(lo, hi).sum() > 200}}
-        log(f"  {name:<10} log loss {res['log_loss']:.4f}  AUC {res['auc']:.3f}  ({fit_s:.0f}s, penalty {alpha:g})")
+        if has_pairs:
+            res["takes_wrong_way"] = _takes_wrong_way(model, data, pair_val_m)
+            res["take_weight"] = weight
+        log(f"  {name:<10} log loss {res['log_loss']:.4f}  AUC {res['auc']:.3f}  ({fit_s:.0f}s, penalty {alpha:g})"
+            + (f", takes wrong way {res['takes_wrong_way'].get('all', 0):.1%}" if has_pairs else ""))
         results.append(res)
         models[name] = (model, p_test, epochs)
 
@@ -706,13 +847,38 @@ def train(data: dict[str, np.ndarray], catalog: Catalog | None = None, log=print
     baseline = LogisticRegression(max_iter=1000).fit(base_x(X_all[fit_m]), y[fit_m])
     p_base = baseline.predict_proba(base_x(X_all[test_m]))[:, 1]
 
+    # An overall calibration score can hide unreliable late-game estimates.
+    for result in results:
+        chosen_curve, predictions, _ = models[result["name"]]
+        result["calibrator"] = type(chosen_curve.calibrator).__name__
+        result["calibration_selection_losses"] = calibration_losses[result["name"]]
+        phases = {}
+        for label, mask in (("0-10", mt < 10), ("10-20", (mt >= 10) & (mt < 20)),
+                            ("20-30", (mt >= 20) & (mt < 30)), ("30+", mt >= 30)):
+            if mask.any():
+                phases[label] = {"rows": int(mask.sum()), "games": int(np.unique(games[test_m][mask]).size),
+                                 "ece": round(_ece(predictions[mask], yt[mask]), 4),
+                                 "log_loss": scores(predictions, mask)["log_loss"]}
+        result["calibration_by_phase"] = phases
+
+    if has_pairs and pair_test_m.any():
+        for result in results:
+            candidate = models[result["name"]][0]
+            result["test_takes_wrong_way"] = _takes_wrong_way(candidate, data, pair_test_m)
+            result["test_take_rows"] = int(pair_test_m.sum())
+
     if "state" in held:
         for r in results:
             if r["name"] != "state":
                 r["vs_state"] = _paired(held["state"], held[r["name"]])
     if "stacked" in held and "stacked_plus" in held:      # what the richer state added
         next(r for r in results if r["name"] == "stacked_plus")["vs_stacked"] = _paired(held["stacked"], held["stacked_plus"])
-    best = min(results, key=lambda r: r["selection_log_loss"])
+
+    def selection_loss(result):
+        losses, counts = held[result["name"]]
+        return losses.sum() / counts.sum()
+
+    best = min(results, key=selection_loss)
     model, p_net, _ = models[best["name"]]
     if getattr(model, "context", None) is not None:
         names = ["network logit"] + context_names(catalog.index, momentum="gold_moved" in model.features)
@@ -725,6 +891,7 @@ def train(data: dict[str, np.ndarray], catalog: Catalog | None = None, log=print
         "champion_inputs": 2 * len(catalog.index) if model.identity else 0,
         "items_known": len(catalog.items) if catalog else 0,
         "games": int(len(np.unique(games))), "rows": int(len(y)),
+        "selection_games": int(len(np.unique(games[cal_m]))),
         "test_games": int(len(np.unique(games[test_m]))), "test_rows": int(test_m.sum()),
         "network": {**scores(p_net), "ece": round(_ece(p_net, yt), 4), "epochs": best["epochs"],
                     "fit_seconds": best["fit_seconds"], "layers": list(layers)},
@@ -759,7 +926,7 @@ def _folds(games: np.ndarray, k: int, seed: int = 7) -> np.ndarray:
 
 def cross_validate(data: dict[str, np.ndarray], catalog: Catalog | None = None, variants=VARIANTS,
                    folds: int = 5, calibrations: dict | None = None, groups: dict[str, np.ndarray] | None = None,
-                   layers: tuple[int, ...] = LAYERS, log=print) -> dict:
+                   layers: tuple[int, ...] = LAYERS, log=print, reference: str | None = None) -> dict:
     """Grouped k-fold cross-validation: the games are cut into ``folds`` parts and each part is
     tested by versions trained on the others (with 15% of all games held out of training for
     calibration and a tenth of the rest for stopping), so every game is tested exactly once.
@@ -768,7 +935,8 @@ def cross_validate(data: dict[str, np.ndarray], catalog: Catalog | None = None, 
     class) on the same calibration games, so ways of calibrating are compared on the same
     networks. ``groups`` maps a grouped calibration's name to each row's group (rank,
     region). Returns pooled scores for every (version, calibration) and each one's log loss
-    improvement over the first, with a 95% interval from resampling games."""
+    improvement over the first trained (or the version named ``reference``), with a 95%
+    interval from resampling games."""
     from sklearn.metrics import brier_score_loss, log_loss, roc_auc_score
 
     calibrations = calibrations or {"platt": Platt}
@@ -821,21 +989,45 @@ def cross_validate(data: dict[str, np.ndarray], catalog: Catalog | None = None, 
             r[f"ece_by_{gname}"] = {str(v): round(_ece(p[g == v], y[g == v]), 4)
                                     for v in np.unique(g) if (g == v).sum() > 2000}
         results.append(r)
-    reference = next(iter(preds))
+    first = next((key for key in preds if key[0] == reference), next(iter(preds)))
     for r in results:
-        if (r["version"], r["calibration"]) != reference:
-            r["vs_first"] = _paired(per_game[reference], per_game[(r["version"], r["calibration"])])
-    return {"folds": folds, "games": int(len(ids)), "rows": int(len(y)), "first": list(reference),
+        if (r["version"], r["calibration"]) != first:
+            r["vs_first"] = _paired(per_game[first], per_game[(r["version"], r["calibration"])])
+    return {"folds": folds, "games": int(len(ids)), "rows": int(len(y)), "first": list(first),
             "fold_seconds": trained_in, "results": results, "made_at": time.strftime("%Y-%m-%d")}
 
 
-def _stack(state: WinModel, X_all, own, enemy, y, fit_m, val_m, catalog: Catalog, log=print):
+# Momentum made of takes: its weight in the logistic layer can't be negative (from wp5), or a
+# late tower would count against the team that took it. wp4 fitted -0.0183 a tower and -0.0156
+# a kill there, so after 30 minutes every tower lost about half a point of what the network
+# gave it.
+RISING = ("kills_moved", "towers_moved")
+
+
+def _rising_fit(z, y, c: float, cols: list[int]):
+    """The logistic layer with the weights in ``cols`` kept at zero or above: any that comes out
+    negative is held at zero (its column blanked) and the layer fitted again, until none is."""
+    from scipy import sparse
+    from sklearn.linear_model import LogisticRegression
+
+    layer = LogisticRegression(C=c, max_iter=3000, solver="lbfgs").fit(z, y)
+    held: list[int] = []
+    while negative := [j for j in cols if j not in held and layer.coef_[0, j] < 0]:
+        held += negative
+        keep = np.ones(z.shape[1])
+        keep[held] = 0.0
+        layer.set_params(warm_start=True).fit(z @ sparse.diags(keep, format="csr"), y)
+    layer.coef_[0, held] = 0.0
+    layer.set_params(warm_start=False)
+    return layer
+
+
+def _stack(state: WinModel, X_all, own, enemy, y, fit_m, val_m, catalog: Catalog, log=print, rising: bool = True):
     """The game-state network with a logistic layer on top for items, composition and
     champions. A linear layer can't memorise games by their line-up the way a network can, so
     it learns only what holds across games; its penalty is chosen on the validation games."""
     import copy
 
-    from sklearn.linear_model import LogisticRegression
     from sklearn.metrics import log_loss
 
     base = [FULL_FEATURES.index(f) for f in state.features]
@@ -847,11 +1039,13 @@ def _stack(state: WinModel, X_all, own, enemy, y, fit_m, val_m, catalog: Catalog
         if key not in logits:
             logits[key] = _logit(state.network.predict_proba(state.scaler.transform(X_all[m][:, base]))[:, 1])
         return context_matrix(X_all[m], own[m], enemy[m], FULL_FEATURES, catalog.index, logits[key], scale)
+    names = ["network logit"] + context_names(catalog.index, momentum=True)
+    rising = [names.index(f"{m} (late)") for m in RISING] if rising else []
     tried = []
     for scale in CHAMPION_SCALES:
         z_fit, z_val = Z(fit_m, scale), Z(val_m, scale)
         for c in CONTEXT_C:
-            layer = LogisticRegression(C=c, max_iter=3000, solver="lbfgs").fit(z_fit, y[fit_m])
+            layer = _rising_fit(z_fit, y[fit_m], c, rising)
             loss = float(log_loss(y[val_m], layer.predict_proba(z_val)[:, 1], labels=[0, 1]))
             log(f"    stacked: C {c:g}, champions x{scale:g} -> {loss:.4f} on validation games")
             tried.append((loss, c, scale, layer))

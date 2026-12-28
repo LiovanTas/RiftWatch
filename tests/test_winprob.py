@@ -407,6 +407,79 @@ def test_the_swing_page_lists_momentum_only_for_models_that_read_it():
     after = swingview.context_view({**weights, "gold_moved (late)": 0.1033, "towers_moved (late)": -0.0183})
     rows = next(g for g in after if g["title"].startswith("Momentum"))["rows"]
     assert [(r["value"], r["pts"]) for r in rows] == [(0.103, 2.6), (-0.018, -0.5)]
+    held = swingview.context_view({**weights, "towers_moved (late)": 0.0})       # wp5 holds it at zero
+    assert "held at zero" in next(g for g in held if g["title"].startswith("Momentum"))["rows"][0]["label"]
+
+
+def test_a_paired_network_learns_that_a_take_cant_lower_the_takers_chance():
+    import copy
+    import pickle
+
+    from riftwatch.winprob.paired import PairedMLP
+
+    # The label falls with the second input (a "take"), so a plain network scores every take
+    # the wrong way; taught on take pairs, it keeps them the right way round.
+    rng = np.random.default_rng(0)
+    X = np.column_stack([rng.normal(size=4000), rng.integers(0, 2, 4000)]).astype(np.float64)
+    y = (rng.random(4000) < 1 / (1 + np.exp(-(2 * X[:, 0] - X[:, 1])))).astype(float)
+    lo = np.column_stack([rng.normal(size=1000), np.zeros(1000)])
+    hi = lo + [0.0, 1.0]
+
+    def wrong(net):
+        return float((net.predict_proba(hi)[:, 1] < net.predict_proba(lo)[:, 1]).mean())
+
+    kwargs = dict(hidden_layer_sizes=(8,), batch_size=200, learning_rate_init=0.01, random_state=1)
+    plain, paired = PairedMLP(**kwargs), PairedMLP(**kwargs).set_pairs(lo, hi, weight=5.0, margin=0.1)
+    for _ in range(20):
+        plain.partial_fit(X, y, classes=[0.0, 1.0])
+        paired.partial_fit(X, y, classes=[0.0, 1.0])
+    assert wrong(plain) > 0.9 and wrong(paired) < 0.05
+    # The pairs stay with the network being trained: copies and pickles leave them behind.
+    assert hasattr(paired, "_pairs") and not hasattr(copy.deepcopy(paired), "_pairs")
+    assert not hasattr(pickle.loads(pickle.dumps(paired)), "_pairs")
+
+
+def test_take_pairs_put_the_state_that_should_score_higher_second():
+    frames, events = game()
+    lo, hi, kinds, sides = wp.take_pairs(Replay(frames, events))
+    col = {f: i for i, f in enumerate(FULL_FEATURES)}
+    assert len(lo) == len(hi) == len(kinds) == len(sides) and set(sides) == {100, 200}
+    for kind, own, enemy in (("tower", "towers_own", "towers_enemy"), ("Baron", "barons_own", "barons_enemy"),
+                             ("Dragon", "dragons_own", "dragons_enemy")):
+        found = [(a, b) for a, b, k in zip(lo, hi, kinds, strict=True) if k == wp.PAIR_KINDS.index(kind)]
+        assert found, kind
+        for a, b in found:           # one more for the side ahead in the higher state, from either view
+            assert (b[col[own]] - b[col[enemy]]) - (a[col[own]] - a[col[enemy]]) == 1
+
+
+def test_the_logistic_layer_cant_count_a_take_against_the_taker():
+    from scipy import sparse
+
+    rng = np.random.default_rng(2)
+    z = rng.normal(size=(3000, 3))
+    y = (rng.random(3000) < 1 / (1 + np.exp(-(z[:, 0] - 0.8 * z[:, 2])))).astype(float)
+    held = wp._rising_fit(sparse.csr_matrix(z), y, 1.0, [2])
+    assert held.coef_[0, 2] == 0.0 and held.coef_[0, 0] > 0.5
+    assert wp._rising_fit(sparse.csr_matrix(z), y, 1.0, []).coef_[0, 2] < -0.5
+
+
+def test_training_teaches_the_richer_network_on_takes_and_counts_the_ones_it_gets_wrong():
+    data = tiny_dataset(games=200, full=True)
+    every = slice(None, None, 7)
+    lo = data["X"][every].copy()
+    hi = lo.copy()
+    hi[:, FULL_FEATURES.index("towers_own")] += 1
+    data.update(pair_lo=lo, pair_hi=hi, pair_games=data["games"][every], pair_kind=np.zeros(len(lo), np.int8),
+                pair_own=data["own"][every], pair_enemy=data["enemy"][every])
+    variants = [v for v in wp.VARIANTS if v[0] in ("state_plus", "stacked_plus")]
+    model, metrics = wp.train(data, catalog(), log=lambda *_: None, layers=(8,), variants=variants)
+    by = {v["name"]: v for v in metrics["variants"]}
+    assert by["state_plus"]["take_weight"] == wp.PAIR_WEIGHTS["state_plus"]
+    assert set(by["stacked_plus"]["takes_wrong_way"]) >= {"all", "tower"}
+    test_games = data["games"][wp._split(data["games"])[2]]
+    assert by["stacked_plus"]["test_take_rows"] == int(np.isin(data["pair_games"], test_games).sum())
+    assert "tower" in by["stacked_plus"]["test_takes_wrong_way"]
+    assert not hasattr(model.network.members[0], "_pairs")
 
 
 def test_resampled_networks_draw_whole_games_and_their_spread_is_a_moments_uncertainty():
@@ -626,3 +699,24 @@ def test_the_sanity_check_counts_takes_that_lower_the_takers_chance():
                 return dict(s, towers_own=-s["towers_own"], towers_enemy=-s["towers_enemy"])
             return super().blue([flip(s) for s in blue_states], [flip(s) for s in red_states])
     assert sanity.check(TowersHurt(), [(frames, events, None, None, None)])["tower"]["wrong_way"] == 1.0
+
+
+def test_selection_is_blind_to_test_labels():
+    data = tiny_dataset(games=160)
+    train, cal, test = wp._split(data["games"])
+
+    def evaluate():
+        return wp.train(data, layers=(8,), log=lambda *_: None,
+                        variants=(("state", BASE_FEATURES, False), ("second", BASE_FEATURES, False)))[1]
+
+    before = evaluate()
+    data["y"][test] = 1 - data["y"][test]
+    after = evaluate()
+    assert before["selection_games"] == len(np.unique(data["games"][cal]))
+    assert before["network"]["log_loss"] != after["network"]["log_loss"]
+    assert before["chosen"] == after["chosen"]
+    for a, b in zip(before["variants"], after["variants"], strict=True):
+        assert a["selection_log_loss"] == b["selection_log_loss"]
+        assert sum(p["rows"] for p in a["calibration_by_phase"].values()) == test.sum()
+    with pytest.raises(ValueError, match="disjoint"):
+        wp.train(data, split=(train, cal | test, test))

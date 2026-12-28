@@ -35,7 +35,8 @@ Progress = Callable[[str], None]
 # games" can reach back months -- patches whose numbers no longer describe the game.
 DEFAULT_MAX_AGE_DAYS = 14
 
-DEFAULT_TIERS = ("IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND", "MASTER")
+REFRESH_TIERS = ("CHALLENGER", "GRANDMASTER")
+DEFAULT_TIERS = REFRESH_TIERS + ("IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND", "MASTER")
 HIGH_ELO_TIERS = ("CHALLENGER", "GRANDMASTER", "MASTER")
 
 CHUNK = 10          # players per saved chunk
@@ -56,11 +57,14 @@ def _divisions(tier: str) -> tuple[str, ...]:
     return ("I",) if tier in APEX_TIERS else DIVISIONS
 
 
-def _already_crawled(conn: psycopg.Connection, puuids: Iterable[str]) -> set[str]:
+def _already_crawled(conn: psycopg.Connection, puuids: Iterable[str], *, refresh=False) -> set[str]:
     puuids = list(puuids)
     if not puuids:
         return set()
-    rows = conn.execute("SELECT puuid FROM crawl_players WHERE puuid = ANY(%s)", (puuids,))
+    sql = "SELECT puuid FROM crawl_players WHERE puuid = ANY(%s)"
+    if refresh:
+        sql += " AND crawled_at >= now() - interval '24 hours'"
+    rows = conn.execute(sql, (puuids,))
     return {r[0] for r in rows}
 
 
@@ -68,15 +72,21 @@ def _fresh_players(
     conn: psycopg.Connection, api: RiotApi, platform: str, tier: str, division: str,
     want: int, rng: random.Random,
 ) -> list[dict]:
-    """Up to ``want`` ladder entries not crawled before. Pages forward until it has enough
+    """Up to ``want`` eligible ladder entries. Pages forward until it has enough
     candidates (twice ``want``, to sample from) or the ladder runs out."""
     pool: dict[str, dict] = {}
-    for page in range(1, MAX_PAGES + 1):
+    # Vary the starting page for the refreshable ladder so repeat runs cover more players.
+    pages = list(range(1, MAX_PAGES + 1))
+    if tier in REFRESH_TIERS:
+        pages[:2] = rng.sample([1, 2], 2)
+    for page in pages:
         entries = [e for e in api.league_entries(platform, tier, division, page=page)
                    if e.get("puuid")]
         if not entries:
+            if page == 2 and pages[0] == 2:
+                continue
             break
-        seen = _already_crawled(conn, (e["puuid"] for e in entries))
+        seen = _already_crawled(conn, (e["puuid"] for e in entries), refresh=tier in REFRESH_TIERS)
         for e in entries:
             if e["puuid"] not in seen:
                 pool.setdefault(e["puuid"], e)
@@ -105,7 +115,11 @@ def _save_chunk(conn, platform, tier, division, bucket, per_player, ok) -> dict[
             conn.execute(
                 """
                 INSERT INTO crawl_players (puuid, platform, tier, division, tier_bucket, matches_found)
-                VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (puuid) DO NOTHING
+                VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (puuid) DO UPDATE
+                    SET crawled_at = now(), tier = EXCLUDED.tier, division = EXCLUDED.division,
+                        tier_bucket = EXCLUDED.tier_bucket, matches_found = EXCLUDED.matches_found,
+                        platform = EXCLUDED.platform
+                    WHERE EXCLUDED.tier IN ('CHALLENGER', 'GRANDMASTER')
                 """,
                 (puuid, platform, tier, division, bucket, len(kept)),
             )
@@ -142,6 +156,8 @@ def crawl(
     for tier in tiers:
         bucket = repo.tier_bucket(tier)
         for division in _divisions(tier):
+            if should_stop():
+                return report
             picks = _fresh_players(conn, api, platform, tier, division,
                                    players_per_division, rng)
             for start in range(0, len(picks), CHUNK):
