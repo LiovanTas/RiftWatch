@@ -200,6 +200,8 @@ def scout(
         looked_up = list(pool.map(lookup, humans))
 
     all_ids: list[str] = []
+    from riftwatch.stats.mastery import record
+    record(platform, game, humans, looked_up)
     for p, (entries, ids, _mastery) in zip(humans, looked_up, strict=True):
         repo.insert_rank_snapshots(conn, p.puuid, entries)
         all_ids.extend(ids)

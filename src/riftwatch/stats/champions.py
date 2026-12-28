@@ -20,6 +20,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from riftwatch.stats import patches as patch_notes
+from riftwatch.stats.mastery import breakdown
 
 RANKED_SOLO = 420
 PRIOR_GAMES = 40
@@ -61,12 +62,17 @@ def clear_cache() -> None:
         _cache.clear()
 
 
-def _scope(patch: str | None, rank: str) -> tuple[str, list]:
+def _scope(patch: str | None, rank: str, server: str = "") -> tuple[str, list]:
     """SQL selecting the match ids in scope, and its parameters."""
     where, params = ["queue_id = %s"], [RANKED_SOLO]
+    where.append("NOT EXISTS (SELECT 1 FROM participant_builds rem "
+                 "WHERE rem.match_id = matches.match_id AND rem.remake)")
     if patch:
         where.append("patch = %s")
         params.append(patch)
+    if server:
+        where.append("platform = %s")
+        params.append(server)
     buckets = RANKS.get(rank, RANKS["all"])[1]
     if buckets:
         where.append("match_id IN (SELECT match_id FROM match_samples WHERE tier_bucket = ANY(%s))")
@@ -89,14 +95,14 @@ def shrunk(wins: float, games: float) -> float:
 
 def tier_list(conn: psycopg.Connection, patch: str | None = None, rank: str = "all",
               changes: dict[int, list[dict]] | None = None,
-              systems: list[dict] | None = None, fresh: bool = False) -> dict:
+              systems: list[dict] | None = None, fresh: bool = False, *, server: str = "") -> dict:
     """Every champion in every role it's really played in, with win, pick and ban rates and a
     tier, plus its hardest lane matchups. With ``changes`` (champion id -> patch-note changes,
     see stats.patches) each changed champion's score is nudged for buffs and nerfs the data
     predates, and ``tier_raw`` keeps the tier the data alone gives. ``systems`` (item changes
     from stats.patches.systems) move each champion by how often it buys the item."""
-    return _cached(("tiers", patch, rank, bool(changes or systems)),
-                   lambda: _tier_list(conn, patch, rank, changes or {}, systems or []), fresh)
+    return _cached(("tiers", patch, rank, server, bool(changes or systems)),
+                   lambda: _tier_list(conn, patch, rank, changes or {}, systems or [], server), fresh)
 
 
 def _assign_tiers(group: list[dict], key: str, field: str) -> None:
@@ -107,8 +113,8 @@ def _assign_tiers(group: list[dict], key: str, field: str) -> None:
 
 
 def _tier_list(conn: psycopg.Connection, patch: str | None, rank: str,
-               changes: dict[int, list[dict]], systems: list[dict]) -> dict:
-    scope, params = _scope(patch, rank)
+               changes: dict[int, list[dict]], systems: list[dict], server="") -> dict:
+    scope, params = _scope(patch, rank, server)
     total = conn.execute(f"SELECT count(*) FROM ({scope}) s", params).fetchone()[0]
     if not total:
         return {"games": 0, "rows": []}
@@ -144,7 +150,8 @@ def _tier_list(conn: psycopg.Connection, patch: str | None, rank: str,
                      "counters": [{"champion_id": opp, "games": cn,
                                    "win_rate": 100 * cw / cn} for _, opp, cn, cw in counters]})
     counts = ([(patch, total)] if patch else
-              [(v, n) for v, n in patches(conn)])
+              conn.execute(f"SELECT patch, count(*) FROM matches JOIN ({scope}) pool USING (match_id) "
+                           "WHERE patch IS NOT NULL GROUP BY patch", params).fetchall())
     # How often each champion in each role bought a changed item (bought at any point, from
     # the timeline's purchases, or finished with it).
     item_ids = sorted({i for c in systems for i in c["ids"]})
@@ -180,21 +187,21 @@ def _tier_list(conn: psycopg.Connection, patch: str | None, rank: str,
 
 def champion(conn: psycopg.Connection, champion_id: int, position: str | None = None,
              patch: str | None = None, rank: str = "all", is_legendary=None, is_boots=None,
-             is_starter=None) -> dict:
+             is_starter=None, *, server: str = "") -> dict:
     """Builds, runes, spells, skill order and matchups for one champion in one role."""
-    key = ("champion", champion_id, position, patch, rank)
+    key = ("champion", champion_id, position, patch, rank, server)
     return _cached(key, lambda: _champion(conn, champion_id, position, patch, rank,
                                           is_legendary or (lambda i: False),
                                           is_boots or (lambda i: False),
-                                          is_starter or (lambda i: False)))
+                                          is_starter or (lambda i: False), server))
 
 
-def _champion(conn, champion_id, position, patch, rank, is_legendary, is_boots, is_starter):
-    scope, params = _scope(patch, rank)
+def _champion(conn, champion_id, position, patch, rank, is_legendary, is_boots, is_starter, server=""):
+    scope, params = _scope(patch, rank, server)
     total = conn.execute(f"SELECT count(*) FROM ({scope}) s", params).fetchone()[0] or 1
     with conn.cursor(row_factory=dict_row) as cur:
         all_rows = cur.execute(
-            f"""SELECT position, win, kills, deaths, assists, cs, damage, gold, duration_s,
+            f"""SELECT match_id, participant_id, game_start, puuid, position, win, kills, deaths, assists, cs, damage, gold, duration_s,
                        items, spells, keystone, primary_style, sub_style, perks, skill_order,
                        purchases, purchase_s, opponent_champion_id
                   FROM participant_builds JOIN ({scope}) s USING (match_id)
@@ -202,6 +209,8 @@ def _champion(conn, champion_id, position, patch, rank, is_legendary, is_boots, 
     if not all_rows:
         return {"games": 0}
     roles = Counter(r["position"] for r in all_rows if r["position"])
+    if position and position not in roles:
+        return {"games": 0}
     position = position if position in roles else (roles.most_common(1)[0][0] if roles else "")
     rows = [r for r in all_rows if r["position"] == position] or all_rows
     n = len(rows)
@@ -262,6 +271,10 @@ def _champion(conn, champion_id, position, patch, rank, is_legendary, is_boots, 
            "shrunk": 100 * shrunk(w, g)} for c, (g, w) in matchups.items() if g >= MIN_MATCHUP]
     skill_strings = top(lambda r: (r["skill_order"] or "")[:15] if len(r["skill_order"] or "") >= 15 else None, 1)
     return {
+        "mastery": breakdown(champion_id, rows),
+        "power": _power_spikes(conn, rows, is_legendary),
+        "guide": _guide(rows, is_legendary),
+        "experience": _player_samples(conn, rows, scope, params, position),
         "games": n, "wins": wins, "win_rate": 100 * wins / n, "pick_rate": 100 * n / total,
         "ban_rate": 100 * bans / total, "position": position, "scope_games": total,
         "roles": [{"position": p, "games": g, "share": 100 * g / sum(roles.values())}
@@ -301,43 +314,45 @@ PARTNER_ROLE = {"BOTTOM": "UTILITY", "UTILITY": "BOTTOM", "JUNGLE": "MIDDLE", "M
 
 
 def partners(conn: psycopg.Connection, champion_id: int, position: str | None,
-             min_games: int = MIN_MATCHUP, limit: int = 6) -> dict:
+             min_games: int = MIN_MATCHUP, limit: int = 6, *, patch=None, rank="all", server="") -> dict:
     """The teammates in the partner role (support for an ADC, jungler for a mid laner...) this
     champion wins most with, ranked by win rate pulled towards 50% for small samples."""
     partner = PARTNER_ROLE.get(position or "")
     if partner is None:
         return {"role": None, "rows": []}
+    scope, params = _scope(patch, rank, server)
     rows = conn.execute(
-        """SELECT p.champion_id, count(*), sum(x.win::int)
-             FROM participant_builds x
+        f"""SELECT p.champion_id, count(*), sum(x.win::int)
+             FROM participant_builds x JOIN ({scope}) pool ON pool.match_id = x.match_id
              JOIN participant_builds p ON p.match_id = x.match_id AND p.team_id = x.team_id
                                       AND p.position = %s
-            WHERE x.champion_id = %s AND x.position = %s AND x.queue_id IN (420, 440) AND NOT x.remake
+            WHERE x.champion_id = %s AND x.position = %s AND NOT x.remake
             GROUP BY 1 HAVING count(*) >= %s""",
-        (partner, champion_id, position, min_games)).fetchall()
+        (*params, partner, champion_id, position, min_games)).fetchall()
     ranked = sorted(rows, key=lambda r: -shrunk(r[2], r[1]))[:limit]
-    return {"role": partner, "rows": [{"champion_id": c, "games": n, "wins": w, "win_rate": 100 * w / n}
+    return {"role": partner, "rows": [{"champion_id": c, "adjusted": 100 * shrunk(w, n), "games": n, "wins": w, "win_rate": 100 * w / n}
                                       for c, n, w in ranked]}
 
 
 def matchup_table(conn: psycopg.Connection, champion_id: int, position: str | None,
-                  min_games: int = MIN_MATCHUP) -> list[dict]:
+                  min_games: int = MIN_MATCHUP, *, patch=None, rank="all", server="") -> list[dict]:
     """Every lane opponent with enough ranked games: record, and the average gold and CS lead
     at 15 minutes (from the stored per-minute features)."""
     if not position:
         return []
+    scope, params = _scope(patch, rank, server)
     rows = conn.execute(
-        """SELECT x.opponent_champion_id, count(*), sum(x.win::int),
-                  avg(f.gold_diff)::float8, avg(f.cs_diff)::float8, count(f.gold_diff)
-             FROM participant_builds x
+        f"""SELECT x.opponent_champion_id, count(*), sum(x.win::int),
+                  avg(f.gold_diff)::float8, avg(f.cs_diff)::float8, count(f.gold_diff), count(f.cs_diff)
+             FROM participant_builds x JOIN ({scope}) pool ON pool.match_id = x.match_id
              LEFT JOIN participant_minute_features f
                     ON f.match_id = x.match_id AND f.participant_id = x.participant_id AND f.minute = 15
-            WHERE x.champion_id = %s AND x.position = %s AND x.queue_id IN (420, 440) AND NOT x.remake
+            WHERE x.champion_id = %s AND x.position = %s AND NOT x.remake
               AND x.opponent_champion_id IS NOT NULL
-            GROUP BY 1 HAVING count(*) >= %s""", (champion_id, position, min_games)).fetchall()
+            GROUP BY 1 HAVING count(*) >= %s""", (*params, champion_id, position, min_games)).fetchall()
     return sorted(({"champion_id": opp, "games": n, "wins": w, "win_rate": 100 * w / n,
-                    "shrunk": 100 * shrunk(w, n), "gold15": g, "cs15": cs, "lane_games": lg}
-                   for opp, n, w, g, cs, lg in rows), key=lambda r: -r["games"])
+                    "shrunk": 100 * shrunk(w, n), "gold15": g, "cs15": cs, "lane_games": lg, "cs_games": cg}
+                   for opp, n, w, g, cs, lg, cg in rows), key=lambda r: -r["games"])
 
 
 def item_usage(conn: psycopg.Connection, champion_id: int, position: str | None,
@@ -385,26 +400,26 @@ def counter_picks(conn: psycopg.Connection, enemy_id: int, position: str,
     return sorted(out, key=lambda r: -r["shrunk"])
 
 
-def win_rate_curves(conn: psycopg.Connection, champion_id: int, position: str | None) -> dict:
+def win_rate_curves(conn: psycopg.Connection, champion_id: int, position: str | None, *, patch=None, rank="all", server="") -> dict:
     """Win rate by game length and by patch, for the champion page's charts."""
     if not position:
         return {"length": [], "patch": []}
+    scope, params = _scope(patch, rank, server)
     length = conn.execute(
-        """SELECT CASE WHEN duration_s < 1200 THEN 0 WHEN duration_s < 1500 THEN 1
+        f"""SELECT CASE WHEN duration_s < 1200 THEN 0 WHEN duration_s < 1500 THEN 1
                        WHEN duration_s < 1800 THEN 2 WHEN duration_s < 2100 THEN 3 ELSE 4 END b,
                   count(*), sum(win::int)
-             FROM participant_builds WHERE champion_id = %s AND position = %s
-              AND queue_id = %s AND NOT remake GROUP BY 1 ORDER BY 1""",
-        (champion_id, position, RANKED_SOLO)).fetchall()
+             FROM participant_builds JOIN ({scope}) pool USING (match_id) WHERE champion_id = %s AND position = %s
+              AND NOT remake GROUP BY 1 ORDER BY 1""",
+        (*params, champion_id, position)).fetchall()
     labels = ("under 20", "20-25", "25-30", "30-35", "35+")
+    history, args = _scope(None, rank, server)
     by_patch = conn.execute(
-        """SELECT patch, count(*), sum(win::int) FROM participant_builds
-            WHERE champion_id = %s AND position = %s AND queue_id = %s AND NOT remake
-            GROUP BY 1""", (champion_id, position, RANKED_SOLO)).fetchall()
-    by_patch = sorted(by_patch, key=lambda r: [int(x) for x in r[0].split(".") if x.isdigit()])
+        f"""SELECT patch, count(*), sum(win::int) FROM participant_builds JOIN ({history}) pool USING (match_id)
+            WHERE champion_id = %s AND position = %s AND patch IS NOT NULL AND NOT remake
+            GROUP BY 1""", (*args, champion_id, position)).fetchall()
     return {"length": [{"label": labels[b], "games": n, "win_rate": 100 * w / n} for b, n, w in length],
-            "patch": [{"label": f"{int(p.split('.')[0]) + 10}.{p.split('.')[1]}", "games": n, "win_rate": 100 * w / n}
-                      for p, n, w in by_patch if n >= 10][-8:]}
+            "patch": _patch_history(by_patch)}
 
 
 def mains(conn: psycopg.Connection, puuids: list[str], top: int = 3) -> dict[str, dict]:
@@ -432,23 +447,24 @@ def mains(conn: psycopg.Connection, puuids: list[str], top: int = 3) -> dict[str
 
 
 def build_paths(conn: psycopg.Connection, champion_id: int, position: str | None, is_legendary,
-                firsts: int = 4, seconds: int = 3) -> list[dict]:
+                firsts: int = 4, seconds: int = 3, *, patch=None, rank="all", server="") -> list[dict]:
     """The most common first finished items, and for each the second items bought after it,
     with games and win rates."""
     if not position:
         return []
-    return _cached(("paths", champion_id, position), lambda: _build_paths(conn, champion_id, position,
-                                                                         is_legendary, firsts, seconds))
+    return _cached(("paths", champion_id, position, firsts, seconds, patch, rank, server), lambda: _build_paths(conn, champion_id, position,
+                                                                         is_legendary, firsts, seconds, patch, rank, server))
 
 
-def _build_paths(conn, champion_id, position, is_legendary, firsts, seconds):
+def _build_paths(conn, champion_id, position, is_legendary, firsts, seconds, patch=None, rank="all", server=""):
+    scope, params = _scope(patch, rank, server)
     first: dict[int, list[int]] = defaultdict(lambda: [0, 0])
     pair: dict[tuple[int, int], list[int]] = defaultdict(lambda: [0, 0])
     for purchases, items, win in conn.execute(
-            """SELECT purchases, items, win FROM participant_builds WHERE champion_id = %s AND position = %s
-                AND queue_id = %s AND NOT remake""", (champion_id, position, RANKED_SOLO)):
+            f"""SELECT purchases, items, win FROM participant_builds JOIN ({scope}) pool USING (match_id)
+                WHERE champion_id = %s AND position = %s AND NOT remake""", (*params, champion_id, position)):
         seq: list[int] = []
-        for i in (purchases or items or []):
+        for i in (purchases or []):
             if i and i not in seq and is_legendary(i):
                 seq.append(i)
             if len(seq) == 2:
@@ -472,18 +488,20 @@ def _build_paths(conn, champion_id, position, is_legendary, firsts, seconds):
 
 
 def matchup_detail(conn: psycopg.Connection, champion_id: int, opponent_id: int, position: str,
-                   is_legendary, puuid: str | None = None) -> dict:
+                   is_legendary, puuid: str | None = None, *, patch=None, rank="all", server="") -> dict:
     """One lane matchup in depth: the record overall and in Master+, the item starts and
     keystones that won it, recent Master+ games of it, and the player's own games of it."""
     from psycopg.rows import dict_row
 
+    scope, params = _scope(patch, rank, server)
     with conn.cursor(row_factory=dict_row) as cur:
         rows = cur.execute(
-            """SELECT b.*, s.tier_bucket FROM participant_builds b
+            f"""SELECT b.*, s.tier_bucket FROM participant_builds b
+                 JOIN ({scope}) pool ON pool.match_id = b.match_id
                  LEFT JOIN match_samples s ON s.match_id = b.match_id
                 WHERE b.champion_id = %s AND b.opponent_champion_id = %s AND b.position = %s
-                  AND b.queue_id IN (420, 440) AND NOT b.remake
-                ORDER BY b.game_start DESC""", (champion_id, opponent_id, position)).fetchall()
+                  AND NOT b.remake
+                ORDER BY b.game_start DESC""", (*params, champion_id, opponent_id, position)).fetchall()
 
     def record(rs):
         return {"games": len(rs), "wins": sum(r["win"] for r in rs),
@@ -493,7 +511,7 @@ def matchup_detail(conn: psycopg.Connection, champion_id: int, opponent_id: int,
     keys: dict[int, list[int]] = defaultdict(lambda: [0, 0])
     for r in rows:
         seq: list[int] = []
-        for i in (r["purchases"] or r["items"] or []):
+        for i in (r["purchases"] or []):
             if i and i not in seq and is_legendary(i):
                 seq.append(i)
             if len(seq) == 2:
@@ -513,3 +531,183 @@ def matchup_detail(conn: psycopg.Connection, champion_id: int, opponent_id: int,
     return {"all": record(rows), "high": record(high), "builds": ranked(starts, 4), "keystones": ranked(keys, 3),
             "high_games": high[:10],
             "mine": [r for r in rows if puuid and r["puuid"] == puuid][:10]}
+
+
+# Champion guide. Keep observations separate from the scores used for ordering.
+GUIDE_MIN = 20
+
+
+def _options(pairs, baseline, limit=3):
+    totals = defaultdict(lambda: [0, 0])
+    for key, win in pairs:
+        if key:
+            totals[key][0] += 1
+            totals[key][1] += int(win)
+    options = []
+    for key, (n, wins) in totals.items():
+        if n < GUIDE_MIN:
+            continue
+        estimate = (wins + PRIOR_GAMES * baseline) / (n + PRIOR_GAMES)
+        options.append(dict(key=key, games=n, wins=wins, observed=100*wins/n,
+                            estimate=100*estimate, delta=100*(estimate-baseline)))
+    return sorted(options, key=lambda x: (-x["estimate"], -x["games"], x["key"]))[:limit]
+
+
+def _guide(rows, legendary):
+    base = sum(r["win"] for r in rows) / len(rows)
+    builds, runes, skills, opponents = [], [], [], []
+    situations = defaultdict(list)
+    for r in rows:
+        won = r["win"]
+        bought = tuple(dict.fromkeys(i for i in r["purchases"] or () if i and legendary(i)))
+        if len(bought) >= 2:
+            builds.append((bought[:2], won))
+        enemy = r["opponent_champion_id"]
+        if enemy:
+            opponents.append((enemy, won))
+            if bought:
+                situations[enemy].append((bought[0], won))
+        perks = tuple((r["perks"] or ())[:6])
+        if len(perks) == 6 and all(perks) and len(set(perks)) == 6:
+            runes.append((perks, won))
+        opening = (r["skill_order"] or "")[:3]
+        if len(opening) == 3 and set(opening) <= set("QWE"):
+            skills.append((opening, won))
+    by_enemy = []
+    for enemy, pairs in situations.items():
+        choices = _options(pairs, sum(w for _, w in pairs) / len(pairs), 2)
+        if choices:
+            by_enemy.append(dict(enemy=enemy, choices=choices, games=len(pairs)))
+    matchups = _options(opponents, base, len(opponents))
+    return dict(builds=_options(builds, base), runes=_options(runes, base),
+                skills=_options(skills, base),
+                situations=sorted(by_enemy, key=lambda x: (-x["games"], x["enemy"])),
+                counters=[x for x in reversed(matchups) if x["delta"] < 0][:5],
+                favorable=[x for x in matchups if x["delta"] > 0][:5])
+
+
+def _experience(records):
+    """Compare player means, weighting each distinct player once."""
+    groups = {"specialists": [], "occasional": []}
+    for total, played, wins in records:
+        if total < 20 or not 0 < played <= total or not 0 <= wins <= played:
+            continue
+        if played / total >= .7:
+            groups["specialists"].append((played, wins))
+        elif played / total <= .2:
+            groups["occasional"].append((played, wins))
+    report = {}
+    for key, values in groups.items():
+        n = len(values)
+        games = sum(g for g, _ in values)
+        rates = [100*w/g for g, w in values]
+        mean = sum(rates)/n if n >= 10 and games >= 50 else None
+        report[key] = dict(players=n, games=games, rate=mean)
+    a, b = report["specialists"]["rate"], report["occasional"]["rate"]
+    report["gap"] = a-b if a is not None and b is not None else None
+    return report
+
+
+def _player_samples(conn, rows, scope, params, position):
+    counts = defaultdict(lambda: [0, 0])
+    for r in rows:
+        if r.get("puuid"):
+            counts[r["puuid"]][0] += 1
+            counts[r["puuid"]][1] += int(r["win"])
+    if not counts:
+        return _experience([])
+    histories = conn.execute(
+        f"""SELECT puuid, count(*) FROM participant_builds JOIN ({scope}) pool USING (match_id)
+             WHERE position = %s AND NOT remake AND puuid = ANY(%s)
+             GROUP BY puuid HAVING count(*) >= 20""", [*params, position, list(counts)]).fetchall()
+    return _experience((total, *counts[player]) for player, total in histories)
+
+
+def _item_windows(row, legendary):
+    """First three distinct completed items. Never infer purchase order from inventory."""
+    items, stamps = row["purchases"] or (), row["purchase_s"] or ()
+    if len(items) != len(stamps):
+        return []
+    completed = []
+    seen = set()
+    last = 0
+    for item, second in zip(items, stamps):
+        if type(second) is not int or second < last or second > row["duration_s"]:
+            return []
+        last = second
+        if len(completed) == 3 or not item or item in seen or not legendary(item):
+            continue
+        if not second:
+            return []
+        seen.add(item)
+        completed.append(second)
+    return completed
+
+
+def _power_spikes(conn, rows, legendary):
+    """Compare damage in adjacent three-minute windows in the same game."""
+    targets = {}
+    timings = defaultdict(list)
+    for row in rows:
+        key = (row["match_id"], row["participant_id"])
+        for slot, second in enumerate(_item_windows(row, legendary), 1):
+            timings[slot].append(second)
+            minute = second // 60
+            if minute >= 3 and (minute + 4) * 60 <= row["duration_s"]:
+                targets.setdefault(key, []).append((slot, minute))
+
+    values = defaultdict(dict)
+    if len(targets) >= GUIDE_MIN:
+        match_ids, players = zip(*targets)
+        for mid, pid, minute, damage in conn.execute(
+                """SELECT f.match_id, f.participant_id, f.minute, f.damage_to_champions
+                     FROM unnest(%s::text[], %s::smallint[]) AS k(match_id, participant_id)
+                     JOIN participant_minute_features f USING (match_id, participant_id)""",
+                (list(match_ids), list(players))):
+            values[mid, pid][minute] = damage
+
+    pairs = defaultdict(list)
+    for key, windows in targets.items():
+        for slot, m in windows:
+            points = [values[key].get(t) for t in (m-3, m, m+1, m+4)]
+            if any(x is None or x < 0 for x in points) or points != sorted(points):
+                continue
+            a, b, c, d = points
+            pairs[slot].append(((b-a)/3, (d-c)/3))
+
+    out = []
+    for slot, times in timings.items():
+        if len(times) < GUIDE_MIN:
+            continue
+        seconds = round(median(times))
+        sample = pairs[slot]
+        before = after = None
+        if len(sample) >= GUIDE_MIN:
+            before = round(sum(a for a, _ in sample)/len(sample))
+            after = round(sum(b for _, b in sample)/len(sample))
+        out.append(dict(slot=slot, timing=f"{seconds // 60}:{seconds % 60:02d}",
+                        completions=len(times), paired=len(sample), before=before, after=after))
+    scale = max([v or 0 for x in out for v in (x["before"], x["after"])] + [1])
+    return dict(items=out, scale=scale)
+
+
+def _patch_history(records):
+    """Use Wilson intervals so undefeated samples still show uncertainty."""
+    out = []
+    for patch, n, wins in records:
+        parts = patch.split(".")
+        if len(parts) != 2 or not all(p.isdigit() for p in parts) or n < 10:
+            continue
+        p = wins / n
+        z = 1.96
+        denom = 1 + z*z/n
+        center = (p + z*z/(2*n)) / denom
+        radius = z * math.sqrt(p*(1-p)/n + z*z/(4*n*n)) / denom
+        out.append(dict(patch=patch, label=f"{int(parts[0])+10}.{parts[1]}", games=n,
+                        wins=wins, win_rate=100*p, low=max(0, 100*(center-radius)),
+                        high=min(100, 100*(center+radius))))
+    out.sort(key=lambda row: tuple(map(int, row["patch"].split("."))))
+    out = out[-8:]
+    for i, row in enumerate(out):
+        row["change"] = row["win_rate"] - out[i-1]["win_rate"] if i else None
+    return out

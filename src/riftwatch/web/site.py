@@ -251,8 +251,12 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
         """Rebuild the default tier board (the home page's and /champions') and the /swing
         tables, which take a second or two, so the server can do it before the cached copies
         run out."""
+        from riftwatch.web import draft_lab
+
+        draft_lab.refresh(pool, game_data())
         with pool.connection() as conn:
-            champ_stats.tier_list(conn, None, "all", patch_changes(), item_changes(), fresh=True)
+            latest = gamedata.stats_patch(None, dict(champ_stats.patches(conn)))
+            champ_stats.tier_list(conn, latest, "all", patch_changes(), item_changes(), fresh=True)
         if win_model is not None:
             swing_tables("", fresh=True)
             swing_ladder(fresh=True)
@@ -940,6 +944,8 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
             return urlencode(params)
         return qs
 
+    servers = {"": "All regions", **{k: v.upper() for k, v in PLATFORM_REGION.items()}}
+
     def _rank(rank: str) -> str:
         return rank if rank in champ_stats.RANKS else "all"
 
@@ -976,16 +982,18 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
     @app.get("/champions", response_class=HTMLResponse)
     def champions_page(request: Request, role: str | None = None, rank: str = "all",
                        patch: str | None = None, view: str = "board",
-                       notes: str = "on") -> HTMLResponse:
+                       notes: str = "on", server: str = "") -> HTMLResponse:
         gd = game_data()
         role = role.upper() if role and role.upper() in gamedata.POSITIONS else None
         rank = _rank(rank)
+        server = server if server in servers else ""
         adjusted = notes != "raw"
         with pool.connection() as conn:
             known = dict(champ_stats.patches(conn))
-            patch = patch if patch in known else None
+            selection = patch if patch in known or patch == "all" else ""
+            patch = gamedata.stats_patch(selection, known)
             data = champ_stats.tier_list(conn, patch, rank, patch_changes() if adjusted else None,
-                                         item_changes() if adjusted else None)
+                                         item_changes() if adjusted else None, server=server)
         rows = []
         for r in data["rows"]:
             if role and r["position"] != role:
@@ -998,23 +1006,24 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
                                        "icon": gd.champion_icon(x["champion_id"]),
                                        "win_rate": x["win_rate"], "games": x["games"]}
                                       for x in r["counters"]]})
-        return render("champions.html", nav="champions", rows=rows, games=data["games"],
+        return render("champions.html", nav="champions", servers=servers, server=server, rows=rows, games=data["games"],
                       role=role, role_name=gamedata.POSITIONS.get(role or "", ""), rank=rank,
                       ranks=[(k, v[0]) for k, v in champ_stats.RANKS.items()], patch=patch,
-                      patches=list(known.items())[:12], qs=_query_string(request),
+                      patches=list(known.items())[:12], selection=selection, qs=_query_string(request),
                       view="table" if view == "table" else "board", tiers=TIER_BLURBS,
                       adjusted=adjusted, watch=patch_watch(), shift=patches.SHIFT,
                       preview_weight=patches.PREVIEW_WEIGHT,
-                      data_patch=max(known.items(), key=lambda kv: kv[1])[0] if known else None)
+                      data_patch=patch or (max(known.items(), key=lambda kv: kv[1])[0] if known else None))
 
     @app.get("/champions/{slug}", response_class=HTMLResponse)
     def champion_page(request: Request, slug: str, role: str | None = None, rank: str = "all",
-                      patch: str | None = None) -> HTMLResponse:
+                      patch: str | None = None, server: str = "") -> HTMLResponse:
         gd = game_data()
         champ = gd.champion_by_slug(slug)
         if champ is None:
             return error_page("Champion not found", f"There's no champion called {slug!r}.")
         rank = _rank(rank)
+        server = server if server in servers else ""
 
         def item_check(attr):
             return lambda i: bool(gd.item(i) and getattr(gd.item(i), attr))
@@ -1025,17 +1034,18 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
 
         with pool.connection() as conn:
             known = dict(champ_stats.patches(conn))
-            patch = patch if patch in known else None
+            selection = patch if patch in known or patch == "all" else ""
+            patch = gamedata.stats_patch(selection, known)
             s = champ_stats.champion(conn, champ.id, role.upper() if role else None, patch, rank,
                                      is_legendary=item_check("is_legendary"),
-                                     is_boots=item_check("is_boots"), is_starter=is_starter)
+                                     is_boots=item_check("is_boots"), is_starter=is_starter, server=server)
+            filters = dict(patch=patch, rank=rank, server=server)
             mains = views.champion_players(conn, champ.id, s.get("position"), PLATFORM_REGION)
-            duo = champ_stats.partners(conn, champ.id, s.get("position"))
-            curves = champ_stats.win_rate_curves(conn, champ.id, s.get("position"))
-            curves = {**curves, "length_svg": views.win_rate_chart(curves["length"], "Win rate by game length"),
-                      "patch_svg": views.win_rate_chart(curves["patch"], "Win rate by patch")}
-            paths = champ_stats.build_paths(conn, champ.id, s.get("position"), item_check("is_legendary"))
-            table = champ_stats.matchup_table(conn, champ.id, s.get("position"))
+            duo = champ_stats.partners(conn, champ.id, s.get("position"), min_games=champ_stats.GUIDE_MIN, **filters)
+            curves = champ_stats.win_rate_curves(conn, champ.id, s.get("position"), **filters)
+            curves = {**curves, "length_svg": views.win_rate_chart(curves["length"], "Win rate by game length")}
+            paths = champ_stats.build_paths(conn, champ.id, s.get("position"), item_check("is_legendary"), **filters)
+            table = champ_stats.matchup_table(conn, champ.id, s.get("position"), **filters)
             from riftwatch.winprob import swing as swing_calc
 
             champ_swing = swing_calc.champion_swing(conn, win_model, champ.id, s.get("position"))
@@ -1055,10 +1065,11 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
         def stat(e, **extra):
             return {"games": e["games"], "win_rate": e["win_rate"], "pick_rate": e["pick_rate"], **extra}
 
-        ctx: dict[str, Any] = {"champ": champ, "s": s, "champ_icon": gd.champion_icon(champ.id),
+        ctx: dict[str, Any] = {"champ": champ, "s": s, "servers": servers, "server": server,
+                               "duo_position": duo["role"], "champ_icon": gd.champion_icon(champ.id),
                                "splash": gd.champion_splash(champ.id), "rank": rank,
                                "ranks": [(k, v[0]) for k, v in champ_stats.RANKS.items()],
-                               "patch": patch, "patches": list(known.items())[:12],
+                               "patch": patch, "selection": selection, "patches": list(known.items())[:12],
                                "positions": gamedata.POSITIONS,
                                "role_name": gamedata.POSITIONS.get(s.get("position", ""), ""),
                                "qs": _query_string(request),
@@ -1079,7 +1090,7 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
                                "duo": [{"name": gd.champion(d["champion_id"]).name,
                                         "slug": gd.champion(d["champion_id"]).slug,
                                         "icon": gd.champion_icon(d["champion_id"]),
-                                        "games": d["games"], "win_rate": d["win_rate"]}
+                                        "games": d["games"], "win_rate": d["win_rate"], "adjusted": d["adjusted"]}
                                        for d in duo["rows"]]}
         if s.get("games"):
             ctx["runes"] = [stat(e, keystone=gd.rune_name(e["key"][0]), keystone_icon=gd.rune_icon(e["key"][0]),
@@ -1106,8 +1117,9 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
                 c = gd.champion(v["champion_id"])
                 return {"name": c.name, "slug": c.slug, "icon": gd.champion_icon(c.id),
                         "games": v["games"], "win_rate": v["win_rate"]}
-            ctx["counters"] = [vs(v) for v in s["counters"]]
-            ctx["best"] = [vs(v) for v in s["best_against"]]
+            for name, group in (("counters", "counters"), ("best", "favorable")):
+                ctx[name] = [vs(dict(champion_id=x["key"], games=x["games"], win_rate=x["observed"]))
+                             for x in s["guide"][group]]
         detail = gd.champion_detail(champ)
         if detail:
             abil = [{"key": "P", "name": detail["passive"]["name"],
@@ -1121,22 +1133,28 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
         return render("champion.html", nav="champions", **ctx)
 
     @app.get("/matchups/{slug}/{opponent}", response_class=HTMLResponse)
-    def matchup_page(slug: str, opponent: str, role: str = "", me: str = "") -> HTMLResponse:
+    def matchup_page(slug: str, opponent: str, role: str = "", me: str = "", rank: str = "all",
+                     patch: str = "all", server: str = "") -> HTMLResponse:
         """One lane matchup on its own page: numbers, winning builds, Master+ games to study."""
         gd_ = game_data()
         a, b = gd_.champion_by_slug(slug), gd_.champion_by_slug(opponent)
         if a is None or b is None:
             return error_page("Champion not found", "One of these champions doesn't exist.")
         with pool.connection() as conn:
+            rank = _rank(rank)
+            server = server if server in servers else ""
+            active = patch if patch != "all" and patch in dict(champ_stats.patches(conn)) else None
             position = role.upper() if role.upper() in gamedata.POSITIONS else champ_stats.main_position(conn, a.id)
             if position is None:
                 return error_page("Not enough games", f"RiftWatch has no ranked games of {a.name} yet.")
             found = recap.locate(conn, *views.parse_lobby(me)[0]) if views.parse_lobby(me) else None
             data = champ_stats.matchup_detail(
                 conn, a.id, b.id, position, lambda i: bool(gd_.item(i) and gd_.item(i).is_legendary),
-                found[0] if found else None)
-            glance = matchups.build(conn, gd_, a.id, b.id, position)["glance"] if data["all"]["games"] else None
-            note = matchups.cached(conn, a.id, b.id, position, matchups.cache_version(gd_))
+                found[0] if found else None, patch=active, rank=rank, server=server)
+            scoped = bool(active or server or rank != "all")
+            glance = (matchups.build(conn, gd_, a.id, b.id, position)["glance"]
+                      if data["all"]["games"] and not scoped else None)
+            note = None if scoped else matchups.cached(conn, a.id, b.id, position, matchups.cache_version(gd_))
 
         def item(i):
             it = gd_.item(i)
@@ -1148,7 +1166,8 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
                     "url": f"/games/{r['match_id']}" + (f"?as={as_}" if as_ else "")}
         me_as = (f"{PLATFORM_REGION.get(found[1], found[1])}/{views.path_id(found[2], found[3])}" if found else None)
         return render(
-            "matchup.html", nav="champions", a=a, b=b, role=position, role_name=gamedata.POSITIONS.get(position, ""),
+            "matchup.html", nav="champions", scoped=scoped, rank=rank, server=server,
+            patch=active or "all", server_label=servers[server], rank_label=champ_stats.RANKS[rank][0], a=a, b=b, role=position, role_name=gamedata.POSITIONS.get(position, ""),
             a_icon=gd_.champion_icon(a.id), b_icon=gd_.champion_icon(b.id), d=data, glance=glance,
             note=(note or {}).get("output"), me=me, me_found=found is not None,
             builds=[{**x, "items": [item(i) for i in x["key"]]} for x in data["builds"]],
@@ -1156,7 +1175,8 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
             high_games=[game(r) for r in data["high_games"]],
             my_games=[game(r, me_as) for r in data["mine"]],
             why_url=f"/api/champions/{a.slug}/matchups/{b.slug}?role={position.lower()}",
-            reverse_url=f"/matchups/{b.slug}/{a.slug}?role={position.lower()}")
+            reverse_url=(f"/matchups/{b.slug}/{a.slug}?role={position.lower()}&rank={rank}"
+                         f"&server={server}&patch={active or 'all'}"))
 
     @app.post("/api/champions/{slug}/matchups/{opponent}")
     def matchup_note(request: Request, slug: str, opponent: str, role: str) -> dict:

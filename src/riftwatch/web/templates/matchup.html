@@ -5,23 +5,23 @@
 {% block content %}
 <div class="container">
   <div class="mu-hero">
-    <a href="/champions/{{ a.slug }}?role={{ role|lower }}"><img src="{{ a_icon }}" alt="{{ a.name }}"></a>
+    <a href="/champions/{{ a.slug }}?role={{ role|lower }}&amp;rank={{ rank }}&amp;patch={{ patch or 'all' }}&amp;server={{ server }}"><img src="{{ a_icon }}" alt="{{ a.name }}"></a>
     <span class="vs-word">vs</span>
-    <a href="/champions/{{ b.slug }}?role={{ role|lower }}"><img src="{{ b_icon }}" alt="{{ b.name }}"></a>
+    <a href="/champions/{{ b.slug }}?role={{ role|lower }}&amp;rank={{ rank }}&amp;patch={{ patch or 'all' }}&amp;server={{ server }}"><img src="{{ b_icon }}" alt="{{ b.name }}"></a>
     <div>
       <h1>{{ a.name }} vs {{ b.name }}</h1>
-      <p class="context">{{ role_name }} matchup</p>
+      <p class="context">{{ role_name }} matchup &middot; {{ server_label }} &middot; {{ rank_label }} &middot; {{ patch|patchname if patch != "all" else "All patches" }}</p>
       <div class="meta-line"><a href="{{ reverse_url }}">See it from {{ b.name }}'s side &rarr;</a></div>
     </div>
-    <button class="btn primary" type="button" data-why="{{ why_url }}" data-icons="{{ a_icon }} {{ b_icon }}" data-title="{{ a.name }} vs {{ b.name }} &middot; {{ role_name }}">Why? (AI explanation)</button>
+    <button class="btn primary" type="button" data-why="{{ why_url }}" data-icons="{{ a_icon }} {{ b_icon }}" data-title="{{ a.name }} vs {{ b.name }} &middot; {{ role_name }}">Why? (all ranks, patches and regions)</button>
   </div>
 
   {% if not d['all'].games %}
-  <div class="panel empty"><h3>No stored ranked games of this matchup yet</h3><p>Try another role, or the other side of the matchup.</p></div>
+  <div class="panel empty"><h3>No solo queue games for this selection</h3><p><a href="?role={{ role|lower }}">Show all regions, ranks and patches</a>.</p></div>
   {% else %}
   <div class="recap-tiles mu-tiles">
     <div class="rt big"><span>{{ a.name }}'s record</span><b>{{ d['all'].wins }}-{{ d['all'].games - d['all'].wins }}</b><small>{{ wr(d['all'].win_rate) }} of {{ d['all'].games }} games</small></div>
-    <div class="rt"><span>In Master+</span><b>{% if d.high.games %}{{ d.high.wins }}-{{ d.high.games - d.high.wins }}{% else %}-{% endif %}</b><small>{% if d.high.games %}{{ d.high.win_rate|round|int }}% of {{ d.high.games }}{% else %}no Master+ games stored{% endif %}</small></div>
+    <div class="rt"><span>In Master+</span><b>{% if d.high.games %}{{ d.high.wins }}-{{ d.high.games - d.high.wins }}{% else %}-{% endif %}</b><small>{% if d.high.games %}{{ d.high.win_rate|round|int }}% of {{ d.high.games }}{% else %}no Master+ games in this selection{% endif %}</small></div>
     {% if glance %}
     <div class="rt"><span>Gold at 10 / 15</span><b>{{ '%+d'|format(glance.gold10) if glance.gold10 is not none else '-' }} / {{ '%+d'|format(glance.gold15) if glance.gold15 is not none else '-' }}</b><small>{{ a.name }}'s average lead</small></div>
     <div class="rt"><span>Died by 10 minutes</span><b>{{ glance.died10 ~ '%' if glance.died10 is not none else '-' }}</b><small>{{ b.name }}: {{ glance.opp_died10 ~ '%' if glance.opp_died10 is not none else '-' }}</small></div>
@@ -48,7 +48,7 @@
 
   <div class="panel" style="margin:12px 0 40px">
     <div class="panel-head"><span>Your games of this matchup</span>
-      <form class="mini-form" action="" method="get"><input type="hidden" name="role" value="{{ role|lower }}"><input name="me" value="{{ me }}" placeholder="Your Riot ID" aria-label="Your Riot ID"><button class="btn" type="submit">Show</button></form></div>
+      <form class="mini-form" action="" method="get"><input type="hidden" name="role" value="{{ role|lower }}"><input type="hidden" name="server" value="{{ server }}"><input type="hidden" name="rank" value="{{ rank }}"><input type="hidden" name="patch" value="{{ patch }}"><input name="me" value="{{ me }}" placeholder="Your Riot ID" aria-label="Your Riot ID"><button class="btn" type="submit">Show</button></form></div>
     <div class="panel-body mu-games">{% if my_games %}{% for g in my_games %}<a class="rg {{ 'win' if g.win else 'loss' }}" href="{{ g.url }}"><span class="res">{{ 'W' if g.win else 'L' }}</span><b>{{ g.kda }}</b><span class="its">{% for it in g['items'] %}<img src="{{ it.icon }}" alt="{{ it.name }}" data-tip="{{ it.name }}">{% endfor %}</span><span class="muted when">{{ g.when }}</span></a>{% endfor %}{% elif me and me_found %}<p class="muted small">No stored games of {{ me }} on {{ a.name }} against {{ b.name }}.</p>{% elif me %}<p class="muted small">RiftWatch hasn't seen {{ me }} yet.</p>{% else %}<p class="muted small">Enter your Riot ID to see your own games of this matchup.</p>{% endif %}</div>
   </div>
   {% endif %}

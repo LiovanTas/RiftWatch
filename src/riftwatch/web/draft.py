@@ -6,8 +6,8 @@ measured from stored ranked games and pulled towards "no effect" for small sampl
 
   1. strength -- the champion's win rate in this role at the player's rank (shrunk towards
      50%, harder than the tier board: the best of many noisy candidates is usually lucky)
-  2. lane -- its record against the enemy laner, shrunk towards its own overall rate (so only
-     the matchup's own effect counts, not the champion's strength twice)
+  2. lane -- the historical record is displayed separately. Adding the lane estimate
+     increased Brier loss in all five roles on the 16.24 holdout.
   3. with your team / against their team -- its record alongside each ally and against each
      other enemy, each pair shrunk hard (pairs are small samples), the sum capped
   4. team comp -- what it does to the team's damage mix and frontline, from how teams with
@@ -43,6 +43,7 @@ MIN_POOL_GAMES = 3             # ... unless the player has this many on it there
 # shrinks harder to keep its win chances honest.
 K_STRENGTH = 100
 K_LANE = 80
+MIN_DIRECT = 30  # Required for a counter-pick warning, separate from the smoothed score.
 K_PAIR = 150                   # an ally or other-enemy pair (noisier still)
 K_POOL = 30                    # a player's own record on a champion
 K_CLASS = 100                  # a player's record on a class
@@ -134,6 +135,11 @@ def _comfort_rate(comp: dict, games: int) -> tuple[float, str]:
 
 # -- the score ------------------------------------------------------------------------------
 
+def lane_estimate(base, games, wins):
+    """Blend direct encounters gently until the evidence threshold is met."""
+    return base + min(1., games/MIN_DIRECT)*(toward(wins, games, base, K_LANE)-base)
+
+
 def needs(draft: Draft, ev: Evidence) -> list[dict]:
     """What the player's team and the enemy team look like so far, in plain words."""
     out = []
@@ -160,6 +166,22 @@ def needs(draft: Draft, ev: Evidence) -> list[dict]:
         tanks = sum(1 for k in foes if k[0] == "Tank")
         if tanks >= 2:
             out.append({"kind": "enemy", "text": f"The enemy has {tanks} tanks: damage that cuts through armor or health helps."})
+    if len(allies) >= 2:
+        classes = [a[0] for a in allies]
+        if "Marksman" in classes and "Tank" in classes:
+            plan = "Fight front to back. Keep the tank between the marksman and the closest threat."
+        elif classes.count("Assassin") + classes.count("Fighter") >= 2:
+            plan = "Look for flanks. Sweep a side entrance before an objective and approach from two angles."
+        elif classes.count("Mage") >= 2:
+            plan = "Set up early near narrow entrances. Stagger spells so the enemy cannot walk in freely."
+        elif "Marksman" in classes:
+            plan = "Keep an escape route open and save protection for the marksman when enemies close in."
+        else:
+            plan = "Push a nearby wave before contesting an objective so a teammate can move first."
+        out.append({"kind": "need", "text": f"Plan for the {len(allies)} classified ally picks: {plan}"})
+        if any(c[0] == "Assassin" for c in foes) and "Marksman" in classes:
+            out.append({"kind": "enemy", "text": "An enemy assassin can reach your backline. "
+                        "Keep a defensive cooldown for the dive and ward the flank."})
     return out
 
 
@@ -177,7 +199,7 @@ def score(draft: Draft, ev: Evidence, name_of=lambda c: str(c), limit: int = 12)
     avg_share = ev.comp.get("avg_magic", 0.42)
     overall_rate = ev.comp.get("overall", 0.5)
     rows = []
-    for c in candidates:
+    for c in sorted(candidates):
         games, wins = ev.role_table.get(c, (0, 0))
         base = toward(wins, games, 0.5, K_STRENGTH) if games else 0.5
         parts: dict[str, dict[str, Any]] = {}
@@ -187,7 +209,9 @@ def score(draft: Draft, ev: Evidence, name_of=lambda c: str(c), limit: int = 12)
         # lane
         if ev.lane_opponent:
             n, w = ev.lane.get(c, (0, 0))
-            p = toward(w, n, base, K_LANE)
+            # Smoothing still leaves a tiny sample influential when the base is near 50%.
+            # Taper its influence until we have MIN_DIRECT actual encounters.
+            p = lane_estimate(base, n, w)
             parts["lane"] = {"x": logit(p) - logit(base), "games": n,
                              "detail": (f"{w}-{n - w} against {name_of(ev.lane_opponent)}" if n else
                                         f"no stored games against {name_of(ev.lane_opponent)}")}
@@ -203,8 +227,8 @@ def score(draft: Draft, ev: Evidence, name_of=lambda c: str(c), limit: int = 12)
                 if not n:
                     continue
                 d = logit(toward(w, n, base, K_PAIR)) - logit(base)
-                total += d
-                notes.append((d, f"{'with' if ally else 'vs'} {name_of(m)} {w}-{n - w}"))
+                total += d * min(1., n/MIN_DIRECT)
+                notes.append((d * min(1., n/MIN_DIRECT), f"{'with' if ally else 'vs'} {name_of(m)} {w}-{n - w}"))
             total = max(-PAIR_CAP, min(PAIR_CAP, total))
             notes.sort(key=lambda t: -abs(t[0]))
             parts[key] = {"x": total, "games": games_seen,
@@ -247,20 +271,22 @@ def score(draft: Draft, ev: Evidence, name_of=lambda c: str(c), limit: int = 12)
                 if n:
                     parts["style"] = {"x": logit(toward(w, n, mean, K_CLASS)) - logit(mean), "games": n,
                                       "detail": f"{w}-{n - w} on {cls[0].lower()}s ({100 * w / n:.0f}%, you average {100 * mean:.0f}%)"}
-        total = sum(p["x"] for p in parts.values())
+        total = sum(p["x"] for key,p in parts.items() if key != "lane")
         comps = [{"key": key, "label": label, "pts": pts(parts[key]["x"]), "detail": parts[key]["detail"],
                   "games": parts[key]["games"]} for key, label in PARTS if key in parts]
-        reasons = sorted((p for p in comps if p["key"] != "strength" and abs(p["pts"]) >= 0.3), key=lambda p: -abs(p["pts"]))[:3]
-        rows.append({"champion_id": c, "win": round(100 * sigmoid(total), 1), "total": total, "parts": comps,
+        reasons = sorted((p for p in comps if p["key"] not in ("strength","lane") and abs(p["pts"]) >= 0.3), key=lambda p: -abs(p["pts"]))[:3]
+        lane_n = parts.get("lane",{}).get("games")
+        role_n = pool.get(c, {}).get("role_games", 0)
+        rows.append({"champion_id": c, "lane_games": lane_n, "lane_wins": ev.lane.get(c,(0,0))[1] if lane_n else 0, "role_games": role_n, "win": round(100 * sigmoid(total), 1), "total": total, "parts": comps,
                      "reasons": reasons, "games": games, "pool_games": pool.get(c, {}).get("games", 0),
                      "lane_x": parts.get("lane", {}).get("x")})
     rows.sort(key=lambda r: -r["total"])
     avoid = []
     if ev.lane_opponent:
-        bad = sorted((r for r in rows if r["lane_x"] is not None and r["lane_x"] < -0.08), key=lambda r: r["lane_x"])
+        bad = sorted((r for r in rows if r["lane_games"] >= MIN_DIRECT and r["lane_x"] < -0.08), key=lambda r: r["lane_x"])
         avoid = bad[:4]
-    yours = [r for r in rows if r["pool_games"] >= MIN_POOL_GAMES][:5]
-    return {"picks": rows[:limit], "avoid": avoid, "yours": yours, "needs": needs(draft, ev),
+    yours = [r for r in rows if r["role_games"] >= MIN_POOL_GAMES][:5]
+    return {"pool_candidates": rows, "picks": rows[:limit], "avoid": avoid, "yours": yours, "needs": needs(draft, ev),
             "candidates": len(rows), "rank": ev.rank_label}
 
 
@@ -463,15 +489,20 @@ def suggest(conn: psycopg.Connection, gd: GameData, draft: Draft, classes: dict[
     def name_of(c: int) -> str:
         return gd.champion(c).name
 
+    from riftwatch.web.draft_lab import recommendations, evaluate_preview
     result = score(draft, ev, name_of, limit)
+    analysis = recommendations(draft, ev, result, gd)
+    evaluate_preview(analysis, draft, win_model)
 
     def view(r: dict) -> dict:
         champ = gd.champion(r["champion_id"])
         return {"id": champ.id, "name": champ.name, "slug": champ.slug, "icon": gd.champion_icon(champ.id),
-                "win": r["win"], "parts": r["parts"], "reasons": r["reasons"], "games": r["games"],
-                "pool_games": r["pool_games"]}
+                "win": r["win"], "parts": [p for p in r["parts"] if p["key"]!="lane"], "reasons": r["reasons"], "games": r["games"],
+                "pool_games": r["pool_games"], "role_games": r["role_games"],
+                "lane_games": r["lane_games"], "lane_wins": r["lane_wins"], "limited_lane": r["lane_games"] is not None and r["lane_games"] < MIN_DIRECT}
     return {"role": draft.role, "role_name": POSITIONS.get(draft.role, draft.role), "rank": result["rank"],
-            "picks": [view(r) for r in result["picks"]], "avoid": [view(r) for r in result["avoid"]],
+            "analysis": analysis,
+            "picks": [view(r) for r in result["picks"]], "avoid": [],
             "yours": [view(r) for r in result["yours"]], "needs": result["needs"],
             "lane_opponent": name_of(ev.lane_opponent) if ev.lane_opponent else None,
             "personal": ev.player is not None, "candidates": result["candidates"],
@@ -532,6 +563,9 @@ def register(app, *, pool, game_data, render, win_model=None, models_dir=None) -
         gd = game_data()
         draft = Draft(role=role, bans=[c for c, _ in parse_ids(bans, 10)],
                       allies=parse_ids(allies, 4), enemies=parse_ids(enemies, 5))
+        selected = [cid for cid, _ in draft.allies + draft.enemies]
+        if len(set(selected)) != len(selected) or set(selected).intersection(draft.bans):
+            raise HTTPException(400, "Each pick must be unique and available. Check your picks and bans.")
         with pool.connection() as conn:
             found = None
             name, sep, tag = me.strip().partition("#")

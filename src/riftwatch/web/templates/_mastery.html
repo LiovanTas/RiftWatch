@@ -1,0 +1,16 @@
+<section class="panel" aria-label="Mastery and win rate">
+  <div class="panel-head"><span>Champion mastery and win rate</span></div>
+  <div class="panel-body">
+    {% if s.mastery %}
+      <table class="data"><thead><tr><th scope="col" class="l">Points</th><th scope="col">Games</th><th scope="col">Win rate</th></tr></thead>
+        <tbody>{% for band in s.mastery %}
+          <tr><th scope="row" class="l">{{ band.label }}</th><td>{{ band.games }}</td>
+            <td>{{ "%.1f%%"|format(band.rate) if band.rate is not none else "Pending" }}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+    {% else %}
+      <p>No matching games have a mastery reading from live scouting yet.</p>
+    {% endif %}
+    <p class="muted small">Only solo queue games scouted before the result count. Each group needs 20 matched games. Scouted players may differ from the full player pool.</p>
+  </div>
+</section>

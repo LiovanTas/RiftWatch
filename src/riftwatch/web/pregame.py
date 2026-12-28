@@ -57,9 +57,15 @@ def sigmoid(x: float) -> float:
 
 def draft_chance(model, blue: list[int], red: list[int]) -> float | None:
     """Blue's chance from the line-ups alone: the model at minute 0, before anything happens."""
+    result = draft_chances(model, [(blue, red)])
+    return result[0] if result else None
+
+
+def draft_chances(model, pairs):
+    """Batch minute-zero predictions in lineup order."""
     catalog = getattr(model, "catalog", None)
-    if model is None or catalog is None or not getattr(model, "reads_items", False):
-        return None
+    if model is None or catalog is None or not getattr(model, "reads_items", False) or not pairs:
+        return []
     from riftwatch.winprob.state import BASE_FEATURES, CLASSES
 
     features = getattr(model, "features", BASE_FEATURES)
@@ -78,7 +84,9 @@ def draft_chance(model, blue: list[int], red: list[int]) -> float | None:
         s["_own"] = (list(own) + [0] * 5)[:5]
         s["_enemy"] = (list(enemy) + [0] * 5)[:5]
         return s
-    return float(model.blue([side(blue, red)], [side(red, blue)])[0])
+    own = [side(a, b) for a, b in pairs]
+    opposing = [side(b, a) for a, b in pairs]
+    return [float(p) for p in model.blue(own, opposing)]
 
 
 def draft_auc(models_dir) -> float | None:

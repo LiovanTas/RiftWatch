@@ -10,7 +10,7 @@
     <div class="portrait"><img src="{{ champ_icon }}" alt="{{ champ.name }}"></div>
     <div>
       <h1>{{ champ.name }}</h1>
-      <p class="context">{{ role_name or "Champion" }}{% if s.games %} &middot; {{ '{:,}'.format(s.games) }} ranked games{% endif %}</p>
+      <p class="context">{{ role_name or "Champion" }}{% if s.games %} &middot; {{ '{:,}'.format(s.games) }} ranked games &middot; {% if patch %}Patch {{ patch|patchname }}{% else %}All patches{% endif %}{% endif %}</p>
       <div class="title">{{ champ.title }}{% if champ.tags %} &middot; {{ champ.tags|join(', ') }}{% endif %}</div>
       {% if patch_changes or item_hits %}<div class="hero-patch">{% for c in patch_changes %}<a class="pm-line {{ c.kind }}" href="{{ c.source }}" target="_blank" rel="noopener"><i>{{ {'buff': '', 'nerf': '', 'adjust': ''}[c.kind] }}</i><b>{{ c.patch }}{{ ' preview' if c.status == 'preview' }}</b> {{ c.text }}</a>{% endfor %}{% for c in item_hits %}<span class="pm-line {{ c.kind }}"><i>{{ {'buff': '', 'nerf': '', 'adjust': ''}[c.kind] }}</i><b>{{ c.patch }}{{ ' preview' if c.status == 'preview' }}</b> {{ c.name }} {{ {'buff': 'buffed', 'nerf': 'nerfed', 'adjust': 'changed'}[c.kind] }} ({{ c.text }}), bought in {{ c.usage }}% of {{ champ.name }}'s games</span>{% endfor %}</div>{% endif %}
       {% if abilities %}
@@ -21,19 +21,23 @@
 </section>
 <div class="container" style="padding-bottom:40px">
   {% if not s.games %}
-  <div class="panel empty" style="margin-top:20px"><h3>Not enough ranked games with {{ champ.name }} yet</h3><p>Try all ranks or all patches.</p></div>
+  <div class="panel empty" style="margin-top:20px"><h3>Not enough ranked games with {{ champ.name }} yet</h3><p><a href="?patch=all">Try all regions, ranks and patches</a>.</p></div>
   {% else %}
   <div class="toolbar panel" style="margin-top:16px">
     <nav class="seg" aria-label="Role">
       {% for r in s.roles %}<a href="?{{ qs(role=r.position|lower) }}" class="{{ 'on' if r.position == s.position }}">{{ pos_icon(gd, r.position) }}{{ positions[r.position] }} <span class="muted">{{ r.share|round|int }}%</span></a>{% endfor %}
     </nav>
     <div class="grow"></div>
-    <select name="rank" data-nav aria-label="Rank">
+    {% if servers %}<select name="server" data-nav aria-label="Game region">
+        {% for key, label in servers.items() %}<option value="{{ key }}"{{ ' selected' if server == key }}>{{ label }}</option>{% endfor %}
+      </select>{% endif %}
+      <select name="rank" data-nav aria-label="Rank">
       {% for key, label in ranks %}<option value="{{ key }}"{{ ' selected' if rank == key }}>{{ label }}</option>{% endfor %}
     </select>
     <select name="patch" data-nav aria-label="Patch">
-      <option value="">All patches</option>
-      {% for p, n in patches %}<option value="{{ p }}"{{ ' selected' if patch == p }}>Patch {{ p|patchname }}</option>{% endfor %}
+      <option value=""{{ ' selected' if not selection }}>Latest{% if patches %} {{ patches[0][0]|patchname }}{% endif %}</option>
+      <option value="all"{{ ' selected' if selection == 'all' }}>All patches</option>
+      {% for p, n in patches %}<option value="{{ p }}"{{ ' selected' if selection == p }}>Patch {{ p|patchname }}</option>{% endfor %}
     </select>
   </div>
   <div class="kpis">
@@ -46,14 +50,18 @@
     <div class="kpi"><span>CS / min</span><b>{{ '%.1f'|format(s.cs_min) }}</b></div>
     <div class="kpi"><span>Damage / min</span><b>{{ '{:,}'.format(s.dmg_min|round|int) }}</b></div>
   </div>
+  {% if s.guide %}{% include "_champion_guide.html" %}{% endif %}
+  {% include "_power_chart.html" %}
+  {% include "_mastery.html" %}
   {% if curves and (curves.length or curves.patch) %}
   <div class="cols-2" style="margin-bottom:12px">
-    {% for key, title, note in (('length', 'Win rate by game length', 'minutes · whiskers: 95% margin'), ('patch', 'Win rate by patch', 'patches with 10+ games · whiskers: 95% margin')) %}{% if curves[key] and (key == 'length' or curves[key]|length > 1) %}
+    {% if curves.length %}
     <div class="panel">
-      <div class="panel-head"><span>{{ title }}</span><span class="muted small">{{ note }}</span></div>
-      <div class="panel-body wr-body">{{ curves[key ~ '_svg']|safe }}</div>
+      <div class="panel-head"><span>Win rate by game length</span><span class="muted small">Minutes &middot; 95% margin</span></div>
+      <div class="panel-body wr-body">{{ curves.length_svg|safe }}</div>
     </div>
-    {% endif %}{% endfor %}
+    {% endif %}
+    {% if curves.patch %}{% include "_patch_history.html" %}{% endif %}
   </div>
   {% endif %}
 
@@ -172,17 +180,17 @@
 
   <div class="cols-2" style="margin-top:12px">
     <div class="panel">
-      <div class="panel-head"><span>Toughest matchups</span><span class="muted small">lane opponents &middot; press Why? for the reasons</span></div>
+      <div class="panel-head"><span>Counter-picks against {{ champ.name }}</span><span class="muted small">20+ games &middot; Why? uses all stored ranks and patches across regions</span></div>
       <div class="panel-body vs-list">
-        {% for v in counters %}<div class="vs"><a href="/champions/{{ v.slug }}"><img src="{{ v.icon }}" alt="" loading="lazy"><div><b>{{ v.name }}</b><span class="loss-text">{{ v.win_rate|round|int }}% WR</span> <span>&middot; {{ v.games }}</span></div></a><button class="why" type="button" data-why="/api/champions/{{ champ.slug }}/matchups/{{ v.slug }}?role={{ s.position|lower }}" data-icons="{{ champ_icon }} {{ v.icon }}" data-title="{{ champ.name }} vs {{ v.name }} &middot; {{ role_name }}">Why?</button></div>
-        {% else %}<p class="muted">Not enough games against any one champion yet.</p>{% endfor %}
+        {% for v in counters %}<div class="vs"><a href="/matchups/{{ champ.slug }}/{{ v.slug }}?role={{ s.position|lower }}&amp;rank={{ rank }}&amp;patch={{ patch or 'all' }}&amp;server={{ server }}"><img src="{{ v.icon }}" alt="" loading="lazy"><div><b>{{ v.name }}</b><span class="loss-text">{{ v.win_rate|round|int }}% WR</span> <span>&middot; {{ v.games }}</span></div></a><button class="why" type="button" data-why="/api/champions/{{ champ.slug }}/matchups/{{ v.slug }}?role={{ s.position|lower }}" data-icons="{{ champ_icon }} {{ v.icon }}" data-title="{{ champ.name }} vs {{ v.name }} &middot; {{ role_name }}">Why?</button></div>
+        {% else %}<p class="muted">No qualifying opponent in this selection.</p>{% endfor %}
       </div>
     </div>
     <div class="panel">
       <div class="panel-head"><span>Best matchups</span></div>
       <div class="panel-body vs-list">
-        {% for v in best %}<div class="vs"><a href="/champions/{{ v.slug }}"><img src="{{ v.icon }}" alt="" loading="lazy"><div><b>{{ v.name }}</b><span class="wr-hi">{{ v.win_rate|round|int }}% WR</span> <span>&middot; {{ v.games }}</span></div></a><button class="why" type="button" data-why="/api/champions/{{ champ.slug }}/matchups/{{ v.slug }}?role={{ s.position|lower }}" data-icons="{{ champ_icon }} {{ v.icon }}" data-title="{{ champ.name }} vs {{ v.name }} &middot; {{ role_name }}">Why?</button></div>
-        {% else %}<p class="muted">Not enough games against any one champion yet.</p>{% endfor %}
+        {% for v in best %}<div class="vs"><a href="/matchups/{{ champ.slug }}/{{ v.slug }}?role={{ s.position|lower }}&amp;rank={{ rank }}&amp;patch={{ patch or 'all' }}&amp;server={{ server }}"><img src="{{ v.icon }}" alt="" loading="lazy"><div><b>{{ v.name }}</b><span class="wr-hi">{{ v.win_rate|round|int }}% WR</span> <span>&middot; {{ v.games }}</span></div></a><button class="why" type="button" data-why="/api/champions/{{ champ.slug }}/matchups/{{ v.slug }}?role={{ s.position|lower }}" data-icons="{{ champ_icon }} {{ v.icon }}" data-title="{{ champ.name }} vs {{ v.name }} &middot; {{ role_name }}">Why?</button></div>
+        {% else %}<p class="muted">No qualifying opponent in this selection.</p>{% endfor %}
       </div>
     </div>
   </div>
@@ -194,11 +202,11 @@
     <div class="scroll" style="max-height:420px;overflow-y:auto"><table class="data">
       <thead><tr><th class="l" data-sort>Opponent</th><th data-sort>Games</th><th data-sort>Win rate</th><th data-sort>Gold at 15</th><th data-sort>CS at 15</th><th></th></tr></thead>
       <tbody id="mu-body">{% for m in matchup_rows %}<tr data-name="{{ m.name|lower }}">
-        <td class="l" data-v="{{ m.name }}"><a class="champ-cell" href="/matchups/{{ champ.slug }}/{{ m.slug }}?role={{ s.position|lower }}" title="{{ champ.name }} vs {{ m.name }}: the full matchup"><img src="{{ m.icon }}" alt="" loading="lazy"><b>{{ m.name }}</b></a></td>
+        <td class="l" data-v="{{ m.name }}"><a class="champ-cell" href="/matchups/{{ champ.slug }}/{{ m.slug }}?role={{ s.position|lower }}&amp;rank={{ rank }}&amp;patch={{ patch or 'all' }}&amp;server={{ server }}" title="{{ champ.name }} vs {{ m.name }}: the full matchup"><img src="{{ m.icon }}" alt="" loading="lazy"><b>{{ m.name }}</b></a></td>
         <td data-v="{{ m.games }}">{{ m.games }}</td>
-        <td data-v="{{ m.shrunk }}">{{ wr(m.win_rate) }}</td>
-        <td data-v="{{ m.gold15 if m.gold15 is not none else 0 }}" class="{{ 'win-text' if (m.gold15 or 0) > 150 else ('loss-text' if (m.gold15 or 0) < -150 else '') }}">{{ '%+d'|format(m.gold15) if m.gold15 is not none else '-' }}</td>
-        <td data-v="{{ m.cs15 if m.cs15 is not none else 0 }}">{{ '%+.1f'|format(m.cs15) if m.cs15 is not none else '-' }}</td>
+        <td data-v="{{ m.win_rate }}">{{ wr(m.win_rate) }}</td>
+        <td data-v="{{ m.gold15 if m.gold15 is not none else 0 }}" class="{{ 'win-text' if (m.gold15 or 0) > 150 else ('loss-text' if (m.gold15 or 0) < -150 else '') }}">{{ '%+d'|format(m.gold15) if m.gold15 is not none else '-' }} <small class="muted">({{ m.lane_games }} games)</small></td>
+        <td data-v="{{ m.cs15 if m.cs15 is not none else 0 }}">{{ '%+.1f'|format(m.cs15) if m.cs15 is not none else '-' }} <small class="muted">({{ m.cs_games }} games)</small></td>
         <td><button class="why-btn" type="button" data-why="/api/champions/{{ champ.slug }}/matchups/{{ m.slug }}?role={{ s.position|lower }}" data-icons="{{ champ_icon }} {{ m.icon }}" data-title="{{ champ.name }} vs {{ m.name }} &middot; {{ role_name }}">Why?</button></td>
       </tr>{% endfor %}</tbody>
     </table></div>
@@ -206,15 +214,15 @@
   {% endif %}
   {% if duo %}
   <div class="panel" style="margin-top:12px">
-    <div class="panel-head"><span>Best {{ duo_role|lower }} partners</span><span class="muted small">same team, ranked by win rate</span></div>
+    <div class="panel-head"><span>Best {{ duo_role|lower }} partners</span><span class="muted small">same team, 20+ games, ranked by adjusted win rate</span></div>
     <div class="panel-body vs-list">
-      {% for v in duo %}<div class="vs"><a href="/champions/{{ v.slug }}"><img src="{{ v.icon }}" alt="" loading="lazy"><div><b>{{ v.name }}</b><span class="{{ 'wr-hi' if v.win_rate >= 55 else ('loss-text' if v.win_rate < 47 else '') }}">{{ v.win_rate|round|int }}% WR</span> <span>&middot; {{ v.games }}</span></div></a></div>{% endfor %}
+      {% for v in duo %}<div class="vs"><a href="/champions/{{ v.slug }}?role={{ duo_position|lower }}&amp;rank={{ rank }}&amp;patch={{ patch or 'all' }}&amp;server={{ server }}"><img src="{{ v.icon }}" alt="" loading="lazy"><div><b>{{ v.name }}</b><span class="{{ 'wr-hi' if v.win_rate >= 55 else ('loss-text' if v.win_rate < 47 else '') }}">{{ "%.1f"|format(v.adjusted) }}% adjusted</span> <span>{{ "%.1f"|format(v.win_rate) }}% observed &middot; {{ v.games }} games</span></div></a></div>{% endfor %}
     </div>
   </div>
   {% endif %}
   {% if mains %}
   <div class="panel" style="margin-top:12px">
-    <div class="panel-head"><span>Players to learn from</span><span class="muted small">most {{ champ.name }} {{ role_name|lower }} games RiftWatch has seen</span></div>
+    <div class="panel-head"><span>Players to learn from (all regions and patches)</span><span class="muted small">most {{ champ.name }} {{ role_name|lower }} games RiftWatch has seen</span></div>
     <div class="scroll"><table class="data">
       <thead><tr><th class="l">Player</th><th>Games</th><th>Win rate</th><th>KDA</th><th>CS/min</th></tr></thead>
       <tbody>{% for m in mains %}<tr>

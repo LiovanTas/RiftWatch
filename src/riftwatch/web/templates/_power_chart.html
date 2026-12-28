@@ -1,0 +1,26 @@
+{% if s.power and s.power['items'] %}
+<section class="panel power-chart" aria-label="Item power spikes">
+  <div class="panel-head"><span>Item power spikes</span><span class="muted small">Damage to champions per minute</span></div>
+  <div class="power-grid">
+    {% for x in s.power['items'] %}
+    <div class="power-slot">
+      <h3>{{ ['First','Second','Third'][x.slot-1] }} item <span>{{ x.timing }}</span></h3>
+      <p>Median completion across {{ x.completions }} games</p>
+      {% if x.before is not none %}
+        {% for label, rate in [('Before',x.before),('After',x.after)] %}
+        <div class="power-bar"><span>{{ label }}</span><div aria-hidden="true"><i style="width:{{ (100*rate/s.power.scale)|round(2) }}%"></i></div><b>{{ rate }}</b></div>
+        {% endfor %}
+        <p><strong>{{ '%+d'|format(x.after-x.before) }} per minute</strong> across {{ x.paired }} matched games</p>
+      {% else %}
+        <p>{{ x.paired }} matched games. Damage comparisons need at least 20.</p>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  <details><summary>How the comparison works</summary>
+    <p>We track the first three distinct legendary purchases. Each bar uses the same games for the three minutes before and after the purchase minute, which we skip. Minute snapshots can repeat when timeline data is missing. Games must last through both windows. Levels, fights and other purchases can also affect damage.</p>
+  </details>
+</section>
+{% elif s.games %}
+<p class="muted small">Item timing will appear after 20 games with recorded legendary purchases in this selection.</p>
+{% endif %}

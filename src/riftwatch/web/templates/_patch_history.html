@@ -1,0 +1,17 @@
+<section class="panel patch-history" aria-label="Patch history">
+  <div class="panel-head"><span>Win rate by patch</span><span class="muted small">95% ranges</span></div>
+  <p>Up to eight patches with 10+ games in this role, region and rank group. Changes are percentage points versus the previous listed patch. Select a patch to view its builds.</p>
+  <div class="patch-records">
+  {% for row in curves.patch|reverse %}
+    <a href="?{{ qs(patch=row.patch, role=s.position|lower) }}"{% if row.patch == patch %} aria-current="true"{% endif %}>
+      <b>{{ row.label }}</b>
+      <span>{{ row.wins }}W {{ row.games-row.wins }}L</span>
+      <strong>{{ "%.1f%%"|format(row.win_rate) }}</strong>
+      <span>{{ "%+.1f pp"|format(row.change) if row.change is not none else "First shown" }}</span>
+      <span class="patch-track" aria-hidden="true"><i style="left:{{ row.low|round(3) }}%;width:{{ (row.high-row.low)|round(3) }}%"></i><b style="left:{{ row.win_rate|round(3) }}%"></b></span>
+      <small>{{ "%.1f"|format(row.low) }}&ndash;{{ "%.1f%%"|format(row.high) }}</small>
+    </a>
+  {% endfor %}
+  </div>
+  <p>The center line marks 50%. Wilson ranges describe sampling uncertainty. The mix of players and matchups can change between patches.</p>
+</section>

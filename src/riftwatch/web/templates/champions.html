@@ -4,11 +4,17 @@
 {% block description %}League of Legends champion tier list by role: win rate, pick rate and ban rate from {{ '{:,}'.format(games) }} ranked games.{% endblock %}
 {% block content %}
 <div class="container">
-  <div class="page-title">
+  <div class="page-title tier-heading">
     <h1>Champion tier list</h1>
-    <p class="context">{{ role_name ~ ' · ' if role_name }}{{ 'patch ' ~ patch|patchname if patch else 'recent patches' }}</p>
-    <p>Built from {{ '{:,}'.format(games) }} ranked solo/duo games RiftWatch has analysed. Each champion is placed by win rate in its role, pulled towards 50% when the sample is small, and by how often it's picked.
-    {% if adjusted %}Most of these games are from patch {% if data_patch %}{% set dp = data_patch.split('.') %}{{ dp[0]|int + 10 }}.{{ dp[1] }}{% endif %}, so champions changed since then are nudged: a buff adds {{ shift|round|int }} win-rate point and a nerf takes one away, for the games played before the change, and a previewed change counts {{ (preview_weight * 100)|round|int }}%. Item changes move every champion that buys the item, in proportion to how often they buy it. <a href="?{{ qs(notes='raw') }}">See the raw data</a>.{% else %}Showing the raw data, without patch notes. <a href="?{{ qs(notes=None) }}">Include patch notes</a>.{% endif %}</p>
+    <p class="context">{{ '{:,}'.format(games) }} ranked solo/duo games {% if server %}in {{ servers[server] }} {% endif %}&middot; {% if role_name %}{{ role_name }} &middot; {% endif %}{{ 'patch ' ~ patch|patchname if patch else 'all patches' }}</p>
+    {% if not selection and patch and gd.loaded and patch != gd.version.rsplit('.', 1)[0] %}
+    <p class="muted small">Game assets are on patch {{ gd.version.rsplit('.', 1)[0]|patchname }}. Ranked stats use the latest patch with collected games.</p>
+    {% endif %}
+    <details class="tier-method">
+      <summary>How tiers are ranked{{ ' with patch adjustments' if adjusted else ' from raw stats' }}</summary>
+      <p>Each champion is placed by win rate in its role, pulled towards 50% when the sample is small, and by how often it's picked.
+    {% if adjusted %}The largest sample is from patch {{ data_patch|patchname }}. For champions changed since then, a buff adds {{ shift|round|int }} win-rate point and a nerf takes one away, for the games played before the change, and a previewed change counts {{ (preview_weight * 100)|round|int }}%. Item changes move every champion that buys the item, in proportion to how often they buy it. <a href="?{{ qs(notes='raw') }}">See the raw data</a>.{% else %}Showing the raw data, without patch notes. <a href="?{{ qs(notes=None) }}">Include patch notes</a>.{% endif %}</p>
+    </details>
   </div>
   {% if watch %}
   <details class="watch panel">
@@ -20,21 +26,25 @@
     </div>
   </details>
   {% endif %}
-  <div class="panel" style="margin-bottom:40px">
-    <div class="toolbar">
+  <div class="panel" id="champion-list" data-patch="{{ selection or patch or '' }}" style="margin-bottom:40px">
+    <div class="toolbar tier-filters">
       <nav class="seg" aria-label="Role">
         <a href="?{{ qs(role=None) }}" class="{{ 'on' if not role }}">All</a>
         {% for key, name in positions %}<a href="?{{ qs(role=key|lower) }}" class="{{ 'on' if role == key }}" title="{{ name }}">{{ pos_icon(gd, key) }}<span>{{ name }}</span></a>{% endfor %}
       </nav>
       <div class="grow"></div>
+      {% if servers %}<select name="server" data-nav aria-label="Game region">
+        {% for key, label in servers.items() %}<option value="{{ key }}"{{ ' selected' if server == key }}>{{ label }}</option>{% endfor %}
+      </select>{% endif %}
       <select name="rank" data-nav aria-label="Rank">
         {% for key, label in ranks %}<option value="{{ key }}"{{ ' selected' if rank == key }}>{{ label }}</option>{% endfor %}
       </select>
       <select name="patch" data-nav aria-label="Patch">
-        <option value="">All patches</option>
-        {% for p, n in patches %}<option value="{{ p }}"{{ ' selected' if patch == p }}>Patch {{ p|patchname }} ({{ '{:,}'.format(n) }})</option>{% endfor %}
+        <option value=""{{ ' selected' if not selection }}>Latest{% if patches %} {{ patches[0][0]|patchname }}{% endif %}</option>
+      <option value="all"{{ ' selected' if selection == 'all' }}>All patches</option>
+        {% for p, n in patches %}<option value="{{ p }}"{{ ' selected' if selection == p }}>Patch {{ p|patchname }} ({{ '{:,}'.format(n) }})</option>{% endfor %}
       </select>
-      <input type="search" placeholder="Find a champion" data-filter="{{ '#tier-body tr' if view == 'table' else '#tier-board .tile' }}" aria-label="Find a champion">
+      <input type="search" placeholder="Find a champion" id="tier-search" aria-label="Find a champion">
       <nav class="seg" aria-label="Patch notes">
         <a href="?{{ qs(notes=None) }}" class="{{ 'on' if adjusted }}" title="Tiers include recent patch notes">Patch-adjusted</a>
         <a href="?{{ qs(notes='raw') }}" class="{{ 'on' if not adjusted }}" title="Tiers from the games alone">Raw</a>
@@ -44,17 +54,47 @@
         <a href="?{{ qs(view='table') }}" class="{{ 'on' if view == 'table' }}">Table</a>
       </nav>
     </div>
+    {% if rows %}
+    <div class="tier-tools" hidden>
+      <label>Sample size
+        <select id="tier-min" aria-label="Minimum games">
+          {% for n in [0, 100, 250, 500, 1000, 2500] %}
+          <option value="{{ n }}">{{ ('{:,}'.format(n) ~ '+ games') if n else 'Any size' }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <span id="tier-count" role="status"></span>
+      <button class="btn" type="button" id="tier-clear" hidden>Reset search and sample</button>
+      <button class="btn" type="button" id="tier-toggle" aria-expanded="false" aria-controls="tier-compare">Compare champions</button>
+    </div>
+    <section id="tier-compare" aria-label="Champion comparison" hidden>
+      <div class="tier-choices">
+        <label>Champion<select id="tier-first"></select></label>
+        <label>Same role<select id="tier-second"></select></label>
+      </div>
+      <div id="tier-result" aria-live="polite"></div>
+      <div class="tier-share">
+        <button class="btn" type="button" id="tier-copy">Copy comparison link</button>
+        <span role="status" id="tier-message"></span>
+        <input type="text" id="tier-link" readonly hidden aria-label="Comparison link">
+      </div>
+    </section>
+    <div class="empty" data-no-champions role="status" hidden>
+      <h3>No matching champions</h3>
+      <p>Try a shorter name, lower the sample size or <a href="/champions">reset filters</a>.</p>
+    </div>
+    {% endif %}
     {% if not rows %}
-    <div class="empty"><h3>Not enough games for this filter</h3><p>Try all ranks or all patches.</p></div>
+    <div class="empty"><h3>Not enough games for this filter</h3><p><a href="/champions?patch=all">Show all regions, ranks and patches</a>.</p></div>
     {% elif view == 'table' %}
     <div class="scroll">
     <table class="data" data-renumber>
       <thead><tr><th class="l">#</th><th class="l" data-sort>Champion</th><th data-sort>Tier</th><th class="l">Role</th><th data-sort>Win rate</th><th data-sort>Pick rate</th><th data-sort>Ban rate</th><th data-sort>Games</th><th data-sort>KDA</th><th class="l">Patch</th><th>Counters</th></tr></thead>
       <tbody id="tier-body">
       {% for r in rows %}
-        <tr data-name="{{ r.name|lower }}">
+        <tr data-name="{{ r.name|lower }}" data-key="{{ r.slug }}.{{ r.position }}" data-role="{{ r.position }}" data-label="{{ r.name }}" data-position="{{ r.role }}" data-games="{{ r.games }}" data-wins="{{ r.wins }}" data-win="{{ r.win_rate }}" data-pick="{{ r.pick_rate }}" data-ban="{{ r.ban_rate }}" data-kda="{{ r.kda }}" data-tier="{{ r.tier }}">
           <td class="rank">{{ loop.index }}</td>
-          <td class="l" data-v="{{ r.name }}"><a class="champ-cell" href="/champions/{{ r.slug }}?role={{ r.position|lower }}"><img src="{{ r.icon }}" alt="" loading="lazy"><b>{{ r.name }}</b></a></td>
+          <td class="l" data-v="{{ r.name }}"><a class="champ-cell" href="/champions/{{ r.slug }}?role={{ r.position|lower }}{% if server %}&amp;server={{ server }}{% endif %}{% if rank and rank != "all" %}&amp;rank={{ rank|urlencode }}{% endif %}{% if selection %}&amp;patch={{ selection }}{% endif %}"><img src="{{ r.icon }}" alt="" loading="lazy"><b>{{ r.name }}</b></a></td>
           <td data-v="{{ r.score }}">{{ tier_badge(r.tier) }}</td>
           <td class="l"><span style="display:inline-flex;gap:6px;align-items:center">{{ pos_icon(gd, r.position) }}{{ r.role }}</span></td>
           <td data-v="{{ r.win_rate }}"><b>{{ wr(r.win_rate) }}</b></td>
@@ -63,7 +103,7 @@
           <td data-v="{{ r.games }}">{{ '{:,}'.format(r.games) }}</td>
           <td data-v="{{ r.kda }}">{{ '%.2f'|format(r.kda) }}</td>
           <td class="l">{% if r.patch_mark %}<span class="pm-text {{ r.patch_mark }}" data-tip="{{ r.name }}{% for c in r.patch_changes %}&#10;{{ c.patch }}{{ ' preview' if c.status == 'preview' }}: {{ c.text }}{% endfor %}{% for c in r.item_changes %}&#10;{{ c.patch }} item: {{ c.name }} {{ c.kind }}, bought in {{ c.usage }}% of games{% endfor %}">{{ {'buff': '', 'nerf': '', 'adjust': ''}[r.patch_mark] }} {{ (r.patch_changes or r.item_changes)[0].patch }}{% if not r.patch_changes %} item{% endif %}{% if r.tier_raw != r.tier %} &middot; {{ r.tier_raw }}&rarr;{{ r.tier }}{% endif %}</span>{% else %}<span class="muted">-</span>{% endif %}</td>
-          <td><div class="counters">{% for c in r.counters %}<a href="/champions/{{ c.slug }}"><img src="{{ c.icon }}" alt="{{ c.name }}" data-tip="{{ c.name }}&#10;{{ r.name }} wins {{ c.win_rate|round|int }}% of {{ c.games }} games against them" loading="lazy"></a>{% endfor %}</div></td>
+          <td><div class="counters">{% for c in r.counters %}<a href="/champions/{{ c.slug }}{% if selection %}?patch={{ selection }}{% endif %}"><img src="{{ c.icon }}" alt="{{ c.name }}" data-tip="{{ c.name }}&#10;{{ r.name }} wins {{ c.win_rate|round|int }}% of {{ c.games }} games against them" loading="lazy"></a>{% endfor %}</div></td>
         </tr>
       {% endfor %}
       </tbody>
@@ -76,7 +116,7 @@
         <div class="lab"><b>{{ t }}</b><span>{{ blurb }}</span></div>
         <div class="champs">
           {% for r in picks %}
-          <a class="tile" data-name="{{ r.name|lower }}" href="/champions/{{ r.slug }}?role={{ r.position|lower }}"
+          <a class="tile" data-name="{{ r.name|lower }}" data-key="{{ r.slug }}.{{ r.position }}" data-role="{{ r.position }}" data-label="{{ r.name }}" data-position="{{ r.role }}" data-games="{{ r.games }}" data-wins="{{ r.wins }}" data-win="{{ r.win_rate }}" data-pick="{{ r.pick_rate }}" data-ban="{{ r.ban_rate }}" data-kda="{{ r.kda }}" data-tier="{{ r.tier }}" href="/champions/{{ r.slug }}?role={{ r.position|lower }}{% if server %}&amp;server={{ server }}{% endif %}{% if rank and rank != "all" %}&amp;rank={{ rank|urlencode }}{% endif %}{% if selection %}&amp;patch={{ selection }}{% endif %}"
              data-tip="{{ r.name }} &middot; {{ r.role }}&#10;{{ '%.1f'|format(r.win_rate) }}% win rate, {{ '%.1f'|format(r.pick_rate) }}% pick rate, {{ '%.1f'|format(r.ban_rate) }}% ban rate over {{ '{:,}'.format(r.games) }} games.{% for c in r.patch_changes %} {{ c.patch }}{{ ' preview' if c.status == 'preview' }} {{ c.kind }}: {{ c.text }}.{% endfor %}{% for c in r.item_changes %} {{ c.name }} ({{ c.usage }}% of games) {{ c.kind }} in {{ c.patch }}.{% endfor %}{% if adjusted and r.tier_raw != r.tier %} Tier from the games alone: {{ r.tier_raw }}.{% endif %}">
             <div class="pic"><img class="c" src="{{ r.icon }}" alt="" loading="lazy">{% if not role %}<img class="p" src="{{ gd.position_icon(r.position) }}" alt="" loading="lazy">{% endif %}{% if r.patch_mark %}<i class="pm {{ r.patch_mark }}">{{ {'buff': '', 'nerf': '', 'adjust': ''}[r.patch_mark] }}</i>{% endif %}</div>
             <b>{{ r.name }}</b>
@@ -91,3 +131,5 @@
   </div>
 </div>
 {% endblock %}
+
+{% block scripts %}<script src="/static/tier.js?v={{ asset_version }}" defer></script>{% endblock %}

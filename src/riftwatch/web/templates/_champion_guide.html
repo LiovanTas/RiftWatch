@@ -1,0 +1,70 @@
+{% set guide = s.guide %}
+{% set exp = s.experience %}
+{% macro rates(x) %}
+  <span class="cg-rate"><b>{{ "%.1f"|format(x.estimate) }}%</b> adjusted
+    <small>{{ "%.1f"|format(x.observed) }}% observed &middot; {{ x.games }} games</small></span>
+{% endmacro %}
+{% macro item(id) %}
+  {% set obj = gd.item(id) %}
+  <span class="cg-item"><img loading="lazy" src="{{ gd.item_icon(id) }}" alt="">{{ obj.name if obj else id }}</span>
+{% endmacro %}
+{% macro enemy(id) %}
+  {% set c = gd.champion(id) %}
+  <a class="cg-item" href="/matchups/{{ champ.slug }}/{{ c.slug }}?role={{ s.position|lower }}&amp;rank={{ rank }}&amp;server={{ server }}&amp;patch={{ patch or 'all' }}">
+    <img loading="lazy" src="{{ gd.champion_icon(id) }}" alt="">{{ c.name }}</a>
+{% endmacro %}
+<section class="panel cg" aria-label="Champion guide">
+  <div class="panel-head"><span>{{ champ.name }} guide</span><span class="small muted">{{ role_name }} &middot; {{ servers[server] }} &middot; {{ s.games }} games</span></div>
+  <div class="cg-intro">
+    <p>Each option needs 20 games. Estimates lean toward {{ champ.name }}'s win rate in this role, rank group and region. Opponent builds use the rate against that opponent.</p>
+    <details><summary>How to use these numbers</summary>
+      <p>We add the equivalent of 40 games at the baseline rate before ranking. Completed builds favor games long enough to buy both items. The results describe what happened and cannot tell you which choice caused a win. Rank groups use the sampled player's tier.</p>
+    </details>
+  </div>
+  <div class="cg-grid">
+    {% for title, options, kind in [('Two-item builds',guide.builds,'items'),('Opening skills',guide.skills,'skills'),('Rune combinations',guide.runes,'runes')] %}
+    <div class="cg-block"><h3>{{ title }}</h3>
+      {% for x in options %}
+        <div class="cg-row">
+          <div class="cg-pick">
+            {% if kind == 'items' %}{{ item(x.key[0]) }} <span>then</span> {{ item(x.key[1]) }}
+            {% elif kind == 'skills' %}<b>{{ x.key|join(' / ') }}</b>
+            {% else %}{% for id in x.key %}<span class="cg-item"><img loading="lazy" src="{{ gd.rune_icon(id) }}" alt="">{{ gd.rune_name(id) }}</span>{% endfor %}{% endif %}
+          </div>{{ rates(x) }}
+        </div>
+      {% else %}<p>No option has reached 20 games.</p>{% endfor %}
+    </div>
+    {% endfor %}
+    <div class="cg-block"><h3>First item by opponent</h3>
+      <div class="cg-scroll" tabindex="0" role="region" aria-label="Opponent item options">
+      {% for row in guide.situations %}
+        <details{% if loop.first %} open{% endif %}><summary>{{ gd.champion(row.enemy).name }} &middot; {{ row.games }} purchases</summary>
+          {% for x in row.choices %}<div class="cg-row">{{ item(x.key) }}{{ rates(x) }}</div>{% endfor %}
+        </details>
+      {% else %}<p>No first item has 20 games against a single opponent.</p>{% endfor %}
+      </div>
+    </div>
+    <div class="cg-block"><h3>Lane at 15 minutes</h3>
+      <p>Average gold and CS differences against the most common opponents with 20 recorded lane snapshots.</p>
+      {% for x in matchup_rows if x.lane_games >= 20 and x.cs_games >= 20 %}
+        {% if loop.index <= 5 %}
+        <div class="cg-row">{{ enemy(x.champion_id) }}
+          <span>{{ "%+d"|format(x.gold15) }} gold &middot; {{ "%+.1f"|format(x.cs15) }} CS
+            <small>{{ x.lane_games }} gold samples &middot; {{ x.cs_games }} CS samples</small>
+          </span>
+        </div>
+        {% endif %}
+      {% else %}<p>No opponent has enough recorded snapshots.</p>{% endfor %}
+    </div>
+    <div class="cg-block"><h3>Champion difficulty</h3>
+      {% if exp.gap is not none %}
+        <p>Specialists averaged <b>{{ "%+.1f"|format(exp.gap) }} percentage points</b> versus occasional players. This gap can also reflect differences in player skill.</p>
+      {% else %}<p>Too few players to estimate the difference between groups.</p>{% endif %}
+      {% for name, group in [('One-tricks',exp.specialists),('Occasional players',exp.occasional)] %}
+        <div class="cg-row"><span>{{ name }}<small>{{ group.players }} players &middot; {{ group.games }} games</small></span>
+          <b>{{ ("%.1f%%"|format(group.rate)) if group.rate is not none else "Pending" }}</b></div>
+      {% endfor %}
+      <details><summary>Who counts as a one-trick?</summary><p>We require 20 recorded games in this role under these filters. One-tricks played {{ champ.name }} in at least 70% of them, occasional players in at most 20%. Each player counts equally. Each group needs 10 players and 50 champion games to display a rate. These are sampled histories.</p></details>
+    </div>
+  </div>
+</section>
