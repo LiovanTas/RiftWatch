@@ -78,13 +78,10 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
     env.filters["patchname"] = lambda v: (f"{int(v.split('.')[0]) + 10}.{v.split('.')[1]}"
                                           if v and v.split(".")[0].isdigit() and int(v.split(".")[0]) < 20 else v)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
-    state: dict[str, Any] = {"gd": gd}
     boards: dict[str, tuple[float, dict]] = {}
 
     def game_data() -> gamedata.GameData:
-        if state["gd"] is None:
-            state["gd"] = gamedata.shared()
-        return state["gd"]
+        return gd if gd is not None else gamedata.shared()
 
     def warm() -> None:
         try:
@@ -131,8 +128,10 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
             players = conn.execute(
                 "SELECT count(DISTINCT puuid) FROM participant_builds").fetchone()[0]
             top = []
+            meta_patch = None
             if ranked:
-                rows = champ_stats.tier_list(conn, changes=patch_changes(),
+                meta_patch = gamedata.stats_patch(None, dict(champ_stats.patches(conn)))
+                rows = champ_stats.tier_list(conn, patch=meta_patch, changes=patch_changes(),
                                              systems=item_changes())["rows"]
                 overall = [r for r in rows if r["tier"] in ("S+", "S")][:12]
                 by_role: dict[str, list] = {}
@@ -162,8 +161,11 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
                 log.warning("feature game failed: %s", exc)
                 feature = None
         stats = {"games": games, "ranked": ranked, "players": players,
-                 "champions": len(gd.champions) or 170, "patch": ".".join(gd.version.split(".")[:2])}
+                 "champions": len(gd.champions) or 170, "patch": gd.version.rsplit(".", 1)[0] if gd.loaded else "", "meta_patch": meta_patch}
+        from riftwatch.web.views import review_example
+
         return render("home.html", nav="home", stats=stats, top_champions=top,
+                      sw=None if feature else review_example(),
                       watch=patch_watch()[:2], plays=plays, feature=feature)
 
     def search_error(message: str) -> HTMLResponse:
@@ -260,6 +262,20 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
                 swingview.role_parts(conn, win_model, fresh=True)
                 swingview.highlights(conn, win_model, game_data(), fresh=True)    # the home page's
 
+    def update_patch() -> None:
+        if gd is None and gamedata.refresh():
+            champ_stats.clear_cache()
+            boards.clear()
+            patches.notes.cache_clear()
+
+    @app.get("/api/patch")
+    def patch_status() -> dict:
+        current = game_data()
+        return {"version": current.version if current.loaded else None,
+                "patch": env.filters["patchname"](current.version.rsplit(".", 1)[0]) if current.loaded else None,
+                "automatic": gd is None, "interval_seconds": gamedata.REFRESH_SECONDS}
+
+    app.state.update_patch = update_patch
     app.state.warm_tiers = warm_tiers
 
     from riftwatch.web import draft as draft_assistant
@@ -410,7 +426,7 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
         # Champions too, when the text has no tag: "ahr" finds Ahri's page.
         champions = []
         if not tag:
-            q_low = name.lower().replace(" ", "").replace("'", "")
+            q_low = name.lower().replace(" ", "").replace("'", "").replace(".", "")
             for c in sorted(gd.champions.values(), key=lambda c: c.name):
                 key = c.name.lower().replace(" ", "").replace("'", "").replace(".", "")
                 if key.startswith(q_low) or (len(q_low) >= 3 and q_low in key):
@@ -608,7 +624,7 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
             return error_page("Unknown region", f"RiftWatch doesn't know the region {region!r}.")
         region = region.lower()
         gd = game_data()
-        tab = tab if tab in ("overview", "champions", "coach", "live") else "overview"
+        tab = tab if tab in ("overview", "champions", "coach", "live", "performance", "progress") else "overview"
         queue = queue if queue in views.QUEUE_FILTERS else "all"
         cq = cq if cq in dict(CHAMP_QUEUES) else "ranked"
         try:
@@ -657,7 +673,7 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
                         ctx["rank_json"] = json.dumps({
                             "solo": solo_history,
                             "flex": views.rank_history(conn, puuid, "RANKED_FLEX_SR")})
-                    ctx.update(rows=rows, groups=views.day_groups(rows),
+                    ctx.update(rows=rows, groups=views.day_groups(rows), review_as=f"{region}/{riot_id}",
                                summary=views.summary(rows),
                                season=views.champion_stats(conn, gd, puuid, "ranked"),
                                friends=views.played_with(conn, puuid, region),
@@ -691,7 +707,12 @@ def register(app: FastAPI, services, *, coach, advisor, brain,
 
                     ctx["swing_rating"] = swingview.player_rating(conn, win_model, puuid,
                                                                   validate.load(services.settings.models_dir))
-                if tab == "champions":
+                if tab in ("performance", "progress"):
+                    from riftwatch.web import riftscore
+                    ctx["report"] = riftscore.build(conn, gd, puuid, views.player_tier(conn, puuid),
+                        win_model=win_model, section=tab, selected=request.query_params.get("role"))
+                    ctx["review_as"] = f"{region}/{riot_id}"
+                elif tab == "champions":
                     ctx["season"] = views.champion_stats(conn, gd, puuid, cq)
                     ctx["swing_champs"] = swingview.champion_table(conn, win_model, puuid) if win_model else {}
                     ctx["matchups"] = views.personal_matchups(conn, gd, puuid)

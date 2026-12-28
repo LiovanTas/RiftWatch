@@ -29,10 +29,11 @@
     {% for r in regions %}<option value="{{ r }}"{{ ' selected' if r == region }}>{{ r|upper }}</option>{% endfor %}
   </select>
   <span class="divider"></span>
-  <label class="sr-only" for="q-{{ 'big' if big else 'top' }}">Riot ID</label>
-  <input id="q-{{ 'big' if big else 'top' }}" name="riot_id" value="{{ value }}" placeholder="{{ 'Riot ID, e.g. Faker#KR1' if big else 'Riot ID: Name#TAG' }}" required spellcheck="false">
+  <label class="sr-only" for="q-{{ 'big' if big else 'top' }}">Riot ID or champion name</label>
+  <input id="q-{{ 'big' if big else 'top' }}" name="riot_id" value="{{ value }}" placeholder="{{ 'Name#TAG' if big else 'Riot ID: Name#TAG' }}" required spellcheck="false">
   <button type="submit" aria-label="Search">{{ icon('search') }}{% if big %}<span>Analyse</span>{% endif %}</button>
-  <div class="suggest"></div>
+  <div class="suggest" role="listbox" aria-label="Search results"></div>
+  <span class="sr-only" role="status"></span>
 </form>
 {%- endmacro %}
 

@@ -7,6 +7,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +39,8 @@ class DataDragon:
     ) -> None:
         self.cache_dir = cache_dir or default_cache_dir()
         self._http = httpx.Client(base_url=DDRAGON, timeout=15.0, transport=transport)
+        self.retry_files: set[tuple[str,str]] = set()
+        self._checked_at = 0.0
         self._versions: list[str] | None = None
         self._champions: dict[str, dict[int, str]] = {}
         self._items: dict[str, dict[int, str]] = {}
@@ -46,20 +51,45 @@ class DataDragon:
 
     def _cached_json(self, version: str, name: str, url: str) -> Any:
         path = self.cache_dir / version / name
-        if path.exists():
-            return json.loads(path.read_text(encoding="utf-8"))
+        if path.exists() and (version, name) not in self.retry_files:
+            try:
+                cached = json.loads(path.read_text(encoding="utf-8"))
+                if cached:
+                    return cached
+            except (ValueError, OSError):
+                pass
         response = self._http.get(url)
         response.raise_for_status()
+        payload = response.json()
+        if not payload:
+            raise ValueError(f"Empty Data Dragon response for {name}")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(response.text, encoding="utf-8")
-        return response.json()
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+            tmp = Path(out.name)
+            out.write(response.content)
+        try:
+            tmp.replace(path)
+            self.retry_files.discard((version, name))
+        finally:
+            tmp.unlink(missing_ok=True)
+        return payload
 
-    def versions(self) -> list[str]:
-        """All versions, newest first. Not cached on disk: it changes every patch."""
-        if self._versions is None:
-            response = self._http.get("/api/versions.json")
-            response.raise_for_status()
-            self._versions = response.json()
+    def versions(self, *, refresh: bool = False) -> list[str]:
+        """Refresh the manifest even in long-lived clients. Keep a good list on outages."""
+        if refresh or self._versions is None or time.monotonic() - self._checked_at >= 600:
+            try:
+                response = self._http.get("/api/versions.json")
+                response.raise_for_status()
+                data = response.json()
+                if not isinstance(data, list) or not data or not isinstance(data[0], str) or not re.fullmatch(
+                        r"[0-9]+[.][0-9]+[.][0-9]+", data[0]):
+                    raise ValueError("Invalid Data Dragon manifest")
+                self._versions = [v for v in data if isinstance(v, str) and re.fullmatch(
+                    r"[0-9]+[.][0-9]+[.][0-9]+", v)]
+            except (httpx.HTTPError, ValueError):
+                if refresh or not self._versions:
+                    raise
+            self._checked_at = time.monotonic()
         return self._versions
 
     def version_for(self, patch_or_version: str) -> str:

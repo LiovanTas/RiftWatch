@@ -3,10 +3,11 @@
 {% block title %}{{ title }} | RiftWatch{% endblock %}
 {% block content %}
 <div class="container" style="max-width:720px">
-  <div class="panel empty" style="margin:48px 0">
-    <h3 style="font-size:22px">{{ title }}</h3>
+  <div class="panel empty recovery">
+    <h1>{{ title }}</h1>
     <p>{{ message }}</p>
-    <div style="max-width:520px;margin:20px auto 0">{{ search_form(regions, 'auto') }}</div>
+    <div style="max-width:520px;margin:20px auto 0">{{ search_form(regions, 'auto', big=True) }}</div>
+    <p class="recovery-links"><a href="/">Back home</a><a href="/champions">Browse champions</a></p>
   </div>
 </div>
 {% endblock %}

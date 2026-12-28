@@ -1,0 +1,123 @@
+{% set p = report %}
+<section class="panel perf" aria-labelledby="perf-title">
+  <div class="panel-head"><span id="perf-title">{{ 'Player DNA' if tab == 'performance' else 'RiftScore progress' }}</span><span class="small muted">Ranked solo</span></div>
+  <div class="panel-body">
+  {% if not p %}
+    <div class="empty"><h3>Waiting for rated games</h3><p>Three solo games longer than 15 minutes with role benchmarks unlock this view.</p>
+      <a href="?tab=overview">View match history</a></div>
+  {% else %}
+    <nav class="seg" aria-label="Filter by role">
+    {% for id, label, n in p.roles %}
+      <a href="?tab={{ tab }}&amp;role={{ id }}"{% if p.role == id %} aria-current="page" class="on"{% endif %}>{{ label }} ({{ n }})</a>
+    {% endfor %}
+    </nav>
+    <div class="perf-grid">
+    <div>
+      {% if tab == 'performance' %}
+      <h2>{{ p.style }}</h2>
+      <p>{{ p.name }} &middot; last {{ p.count }} rated games. A typical role score is 50.</p>
+      {% for s in p.skills %}
+      <div class="perf-meter"><span>{{ s.label }}</span><div><i style="width:{{ s.value }}%"></i></div><b>{{ s.value }}</b></div>
+      {% else %}<p>Play {{ 5-p.count }} more rated games in this role to see your skill scores.</p>{% endfor %}
+      {% if p.focus %}<p class="perf-tip"><b>Next game &middot; {{ p.focus.label }}</b><br>{{ p.focus.advice }}</p>
+      {% elif p.skills %}<p>No tracked skill is below the role midpoint in this sample.</p>{% endif %}
+      {% else %}
+      <h2>{% if p.change is not none %}{{ '%+d'|format(p.change) }} points{% else %}{{ p.total }} rated games{% endif %}</h2>
+      <p>{% if p.change is not none %}Average RiftScore in your last ten games in this role compared with the ten before.{% else %}A ten-game comparison needs {{ 20-p.total }} more rated games in this role.{% endif %}</p>
+      {% if p.blocks %}
+      <p class="small muted">Select a date to review its five games. Newest groups appear first.</p>
+      <table><caption>Five-game averages</caption>
+        <thead><tr><th>Through</th><th>Score</th><th>Record</th></tr></thead>
+        <tbody>{% for b in p.blocks %}<tr><th><button type="button" class="perf-expand" aria-expanded="false" aria-controls="games-{{ loop.index }}" aria-label="Games {{ loop.index0*5+1 }} to {{ loop.index*5 }} through {{ b.date }}">{{ b.date }}</button></th><td><span class="perf-block"><i style="width:{{ b.score }}%"></i></span>{{ b.score }}</td><td>{{ b.wins }}W {{ 5-b.wins }}L</td></tr>
+        <tr id="games-{{ loop.index }}" class="perf-breakdown" hidden><td colspan="3">
+          {% for g in b.games %}{% if g.mid %}
+          <a href="/games/{{ g.mid|urlencode }}?as={{ review_as|urlencode }}"><span class="{{ 'win-text' if g.win else 'loss-text' }}">{{ 'W' if g.win else 'L' }}</span><span>{{ g.name }}</span><small>{{ g.date }}</small><b>{{ g.score }}/100 &rarr;</b></a>
+          {% endif %}{% endfor %}
+        </td></tr>
+        {% endfor %}</tbody>
+      </table>
+      {% else %}<p>Each row needs five rated games.</p>{% endif %}
+      {% endif %}
+    </div>
+    <div>
+      {% if tab == 'performance' %}
+      <h3>Impact by phase</h3>
+      <p>Estimated win chance points contributed per 10 minutes of play. Draft is excluded.</p>
+      {% for f in p.phases %}
+      <div class="perf-phase"><b>{{ f.label }}</b><span>{{ f.span }} &middot; {{ f.games }} games</span>
+        {% if f.value is not none %}<strong class="{{ 'up' if f.value > 0 else 'down' if f.value < 0 }}">{{ '%+.1f'|format(f.value) }}</strong>{% else %}<span>Need {{ 5-f.games }}</span>{% endif %}
+      </div>
+      {% else %}<p>Stored win chance estimates are unavailable for these games.</p>{% endfor %}
+      <p>Each phase needs five games with at least three minutes in that phase. Only games that last long enough contribute.</p>
+      {% else %}
+      <h3>Consistency</h3>
+      {% if p.median is not none %}
+      <p>Over the last {{ p.count }} games your median score was <b>{{ p.median }}/100</b>. Scores had a standard deviation of <b>{{ p.spread }} points</b>. A smaller spread means more consistent scores.</p>
+      {% else %}<p>Five games unlock the consistency breakdown.</p>{% endif %}
+      <h3>Best recent game</h3>
+      <p>{{ p.best.name }} &middot; {{ p.best.game_start.strftime('%b %d') }} &middot; {{ 'Victory' if p.best.win else 'Defeat' }} &middot; <b>{{ p.best.score }}/100</b></p>
+      {% if p.best.match_id %}<a href="/games/{{ p.best.match_id|urlencode }}?as={{ review_as|urlencode }}">Review this game &rarr;</a>{% endif %}
+      {% endif %}
+      <p><a href="?tab={{ 'progress' if tab == 'performance' else 'performance' }}&amp;role={{ p.role }}">See {{ p.name|lower }} {{ 'progress' if tab == 'performance' else 'performance' }} &rarr;</a></p>
+    </div>
+    </div>
+    {% if tab == 'performance' %}
+    <div class="perf-grid perf-more">
+      <div>
+        <h3>Lane at 15 minutes</h3>
+        {% if p.lane %}
+        {% set lane = p.lane %}
+        {% if lane.mean is not none %}
+        <h2>{{ '%+d'|format(lane.mean) }} gold</h2>
+        <p>Average gap from the expected lead. You beat the estimate in {{ lane.ahead }} of {{ lane.n }} games.</p>
+        {% else %}<p>{{ lane.n }} eligible games. Five unlock an average.</p>{% endif %}
+        <details><summary>Compare individual matchups</summary>
+          <table class="lane-evidence"><thead><tr><th>Match</th><th>Actual</th><th>Expected</th><th>Gap</th></tr></thead>
+          <tbody>{% for m in lane.examples %}
+            <tr><td><a href="/games/{{ m.mid|urlencode }}?as={{ review_as|urlencode }}">{{ m.name }} vs {{ m.opponent }}</a><br><small class="muted">At least {{ "{:,}".format(m.games) }} games per champion</small></td>
+            <td>{{ '%+d'|format(m.actual) }}</td><td>{{ '%+d'|format(m.expected) }}</td><td class="{{ 'up' if m.edge > 0 else 'down' if m.edge < 0 }}">{{ '%+d'|format(m.edge) }}</td></tr>
+          {% endfor %}</tbody></table>
+          <p>Expected gold lead uses the difference between each champion's usual lead in this role, with smaller samples pulled toward zero. This is a separate matchup benchmark. It does not change RiftScore.</p>
+        </details>
+        {% else %}<p>No eligible comparisons yet. We need the 15-minute snapshot, one opposing player in your role and 150 games per champion in that role.</p>{% endif %}
+      </div>
+      <div>
+        <h3>Champion practice</h3>
+        {% if p.pool %}
+        <p>Top picks for {{ p.name|lower }} from your last 60 days. Open a champion for a practice goal.</p>
+        {% for c in p.pool %}
+        <details class="perf-champ"{% if loop.first %} open{% endif %}>
+          <summary>{{ c.name }} &middot; {{ c.wins }}W {{ c.games-c.wins }}L</summary>
+          <p>Adjusted stats <b>{{ c.score }}/100</b> &middot; adjusted win rate <b>{{ c.adjusted_wr }}%</b></p>
+          {% if c.strength %}<p>Strength &middot; <b>{{ c.strength }}</b></p>{% endif %}
+          {% if c.focus %}<p><b>Practise {{ c.focus|lower }}</b><br>{{ c.advice }}</p>
+            {% if c.check %}
+            {% set check = c.check %}
+            <p>Median {{ check.unit }} &middot; {{ check.prior }} in the previous five games, {{ check.current }} in the latest five.</p>
+            <p>You reached {{ check.direction }} {{ check.prior }} {{ check.unit }} in <b>{{ check.hits }} of the latest five</b> games. {% if check.hits >= 3 %}Keep that up in at least three of your next five.{% else %}Aim to reach it in three of your next five.{% endif %}</p>
+            {% if check.retention %}{% set r = check.retention %}
+            <details class="practice-history">
+              <summary>15-game trend &middot; {{ r.label }}</summary>
+              <p>Using the first five games as a fixed benchmark, you reached {{ check.direction }} {{ r.target }} {{ check.unit }} in <b>{{ r.before }}/5</b> games in the middle group and <b>{{ r.after }}/5</b> in the latest group.</p>
+              <p>Three games out of five count as reaching the goal. This comparison uses your last 15 eligible games on this champion in this role.</p>
+            </details>
+            {% endif %}
+            {% if check.example and check.example != c.review %}<p><a href="/games/{{ check.example|urlencode }}?as={{ review_as|urlencode }}">Review your best recent {{ c.focus|lower }} game &rarr;</a></p>{% endif %}
+            {% endif %}
+            {% if c.review %}<p><a href="/games/{{ c.review|urlencode }}?as={{ review_as|urlencode }}">Review your lowest {{ c.focus|lower }} game &rarr;</a></p>{% endif %}
+          {% else %}<p>No clear weakness in the measured skills.</p>{% endif %}
+        </details>
+        {% endfor %}
+        <p>Ranked by adjusted stats (60%) and win rate (40%). Each estimate adds 12 neutral games to reduce the effect of short streaks.</p>
+        {% else %}<p>Play eight rated games on the same champion in this role within 60 days to unlock a practice plan.</p>{% endif %}
+        <a href="/draft?role={{ p.role }}&amp;as={{ review_as|urlencode }}">Try your pool in draft &rarr;</a>
+      </div>
+    </div>
+    {% endif %}
+    <details><summary>How to read this report</summary>
+      <p>We use up to 200 recent solo games over 15 minutes. Each skill compares your stats with ranked players in the same role. Fewer deaths raise survival. Support excludes farm. Skill scores need five valid observations.</p>
+      <p>Your style reflects the strongest skill averaging at least 60 across ten or more observations. Scores use current benchmarks, so earlier games may change after updates. Scores describe your play and do not predict promotion.</p>
+    </details>
+  {% endif %}
+  </div>
+</section>

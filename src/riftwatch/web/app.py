@@ -281,6 +281,19 @@ def create_app(
         if owns_pool:                          # a real server, not a test with its own pool
             from riftwatch.stats.champions import CACHE_S
 
+            from riftwatch.web.gamedata import REFRESH_SECONDS
+
+            def follow_patches() -> None:
+                # Startup loads the manifest immediately. Later checks never block requests.
+                while not stop.wait(REFRESH_SECONDS):
+                    try:
+                        app.state.update_patch()
+                    except Exception:
+                        import logging
+                        logging.getLogger(__name__).exception("Patch check failed")
+
+            threading.Thread(target=follow_patches, name="patch-updates", daemon=True).start()
+
             def keep_tiers_warm() -> None:
                 while not stop.is_set():
                     try:

@@ -20,14 +20,43 @@
   const palette = $('#palette');
   function openPalette() {
     if (!palette) return;
+    if (!palette.open) palette.showModal();
     palette.classList.add('open');
     const input = $('input', palette); input.focus(); input.select();
-    input.dispatchEvent(new Event('focus'));
+    if (input.value.trim()) input.dispatchEvent(new Event('input'));
   }
-  function closePalette() { palette && palette.classList.remove('open'); }
+  function closePalette() {
+    if (!palette?.open) return;
+    palette.classList.remove('open');
+    palette.close();
+  }
+  palette?.addEventListener('cancel', e => { e.preventDefault(); closePalette(); });
+  $('.palette-close')?.addEventListener('click',closePalette);
+  const menu = $('.nav-trigger'), sections = $('#sections');
+  if (menu && sections) {
+    function setMenu(open) {
+      menu.setAttribute('aria-expanded',String(open));
+      sections.classList.toggle('expanded',open);
+    }
+    menu.addEventListener('click', () => setMenu(!sections.classList.contains('expanded')));
+    function leave(e) {
+      if (!sections.contains(e.target) && !menu.contains(e.target)) setMenu(false);
+    }
+    document.addEventListener('click', leave);
+    document.addEventListener('focusin', leave);
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && sections.classList.contains('expanded')) {
+        setMenu(false);
+        menu.focus();
+      }
+    });
+    matchMedia('(max-width: 860px)').addEventListener('change', () => setMenu(false));
+  }
+  for (const link of $$('.site-nav a.on, .tabbar a.on')) link.setAttribute('aria-current','page');
   for (const b of $$('[data-palette]')) b.addEventListener('click', openPalette);
   if (palette) palette.addEventListener('mousedown', (e) => { if (e.target === palette) closePalette(); });
   document.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.defaultPrevented) return;
     const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '');
     if ((e.key === 'k' && (e.ctrlKey || e.metaKey)) || (e.key === '/' && !typing)) {
       if (!$('#q-big')) { e.preventDefault(); openPalette(); }
@@ -87,8 +116,8 @@
     region && region.addEventListener('change', () => store.set('rw-region', region.value));
     let items = [], active = -1, timer = null;
     // Each entry is a player ({name, tag, region}) or a champion ({slug, title}).
-    const urlOf = (p) => (p.slug ? `/champions/${p.slug}` : profileUrl(p));
-    const rowOf = (p, i) => `<a href="${urlOf(p)}" data-i="${i}"${p.slug ? ' class="champ"' : ''}><img src="${esc(p.icon || '')}" alt="" loading="lazy">`
+    const urlOf = (p) => (p.slug ? `/champions/${encodeURIComponent(p.slug)}` : profileUrl(p));
+    const rowOf = (p, i) => `<a href="${esc(urlOf(p))}" data-i="${i}"${p.slug ? ' class="champ"' : ''}><img src="${esc(p.icon || '')}" alt="" loading="lazy">`
       + (p.slug ? `<span class="who"><b>${esc(p.name)}</b> <span>${esc(p.title || 'Champion')}</span></span><span class="reg">CHAMPION</span>`
                 : `<span class="who"><b>${esc(p.name)}</b> <span>#${esc(p.tag)}</span></span><span class="reg">${esc(p.region.toUpperCase())}</span>`)
       + '</a>';
@@ -99,42 +128,156 @@
         + (champs.length ? '<div class="head">Champions</div>' + champs.map((c, i) => rowOf(c, list.length + i)).join('') : '');
       box.classList.add('open');
     }
-    function recentList() {
+    function recentList(query = '') {
       const favs = store.get(FAVS, []), recent = store.get(RECENT, []);
-      return [...favs, ...recent.filter((p) => !favs.some((f) => key(f) === key(p)))].slice(0, 8);
+      return [...favs, ...recent.filter((p) => !favs.some((f) => key(f) === key(p)))]
+        .filter(p => region.value === 'auto' || p.region === region.value)
+        .filter(p => (p.name+'#'+p.tag).toLowerCase().startsWith(query.toLowerCase()))
+        .slice(0, 8);
     }
-    input.addEventListener('focus', () => { if (!input.value.trim()) render(recentList(), 'Recent searches'); });
-    input.addEventListener('input', () => {
+    const status = $('[role=status]', form);
+    box.id = input.id + '-results';
+    input.setAttribute('role', 'combobox');
+    input.setAttribute('aria-autocomplete', 'list');
+    input.setAttribute('aria-controls', box.id);
+    let generation = 0, request;
+    form.closest('dialog')?.addEventListener('close', reset);
+    function reset() {
+      ++generation;
+      request?.abort();
+      request = null;
       clearTimeout(timer);
-      const q = input.value.trim();
-      if (q.length < 2) { render(q ? [] : recentList(), 'Recent searches'); return; }
-      timer = setTimeout(async () => {
-        try {
-          const r = await fetch(`/api/autocomplete?q=${encodeURIComponent(q)}&region=${region ? region.value : ''}`);
-          if (r.ok) { const data = await r.json(); render(data.players, 'Players', data.champions || []); }
-        } catch {}
-      }, 140);
+      input.setCustomValidity('');
+      input.removeAttribute('aria-activedescendant');
+      input.setAttribute('aria-expanded', 'false');
+      status.textContent = '';
+      render([], '');
+    }
+    function show(players, title, champs = []) {
+      render(players, title, champs);
+      input.setAttribute('aria-expanded', String(items.length > 0));
+      status.textContent = items.length ? items.length + ' suggestions available' : '';
+      $$('a', box).forEach((a, i) => {
+        a.id = box.id + '-' + i;
+        a.setAttribute('role', 'option');
+        a.setAttribute('aria-selected', 'false');
+        a.tabIndex = -1;
+      });
+    }
+    function message(text) {
+      status.textContent = text;
+      box.innerHTML = '<div class="head" role="presentation">' + esc(text) + '</div>';
+      box.classList.add('open');
+      input.setAttribute('aria-expanded', 'true');
+    }
+    async function lookup(submit = false) {
+      reset();
+      const token = generation, q = input.value.trim();
+      if (!q) { show(recentList(), 'Recent searches'); return; }
+      if (q.length < 2 && !submit) return;
+      const local = recentList(q);
+      if (local.length) show(local, 'Saved on this device');
+      else message('Searching...');
+      request = new AbortController();
+      const pending = request;
+      const deadline = setTimeout(() => pending.abort(), 6500);
+      try {
+        const r = await fetch('/api/autocomplete?q=' + encodeURIComponent(q) + '&region=' + encodeURIComponent(region.value), {signal: pending.signal});
+        if (!r.ok) throw new Error();
+        const data = await r.json();
+        if (token !== generation) return;
+        const champs = q.includes('#') ? [] : data.champions || [];
+        const normalize = name => name.toLowerCase().replace(/[ .']/g, '');
+        const exact = champs.find(c => normalize(c.name) === normalize(q));
+        if (submit && exact) { location.href = urlOf(exact); return; }
+        const players = new Map(local.map(p => [key(p), p]));
+        for (const player of data.players || []) {
+          if (region.value === 'auto' || player.region === region.value) players.set(key(player),player);
+        }
+        show([...players.values()].slice(0,8), 'Players', champs);
+        if (!items.length) message('No suggestions. Check the spelling or search with Name#TAG.');
+      } catch {
+        if (token !== generation) return;
+        if (local.length) show(local, 'Offline results from this device');
+        else message('Suggestions unavailable. You can still search with Name#TAG.');
+      } finally {
+        clearTimeout(deadline);
+        if (request === pending) request = null;
+      }
+    }
+    reset();
+    input.addEventListener('focus', () => { if (!input.value.trim()) lookup(); });
+    input.addEventListener('input', e => {
+      reset();
+      if (!e.isComposing) timer = setTimeout(() => lookup(), 140);
     });
+    region.addEventListener('change', () => lookup());
     input.addEventListener('keydown', (e) => {
-      if (!box.classList.contains('open') || !items.length) return;
+      if (e.isComposing) return;
+      if (e.key === 'Escape') { reset(); return; }
+      if (!items.length) return;
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
-        active = (active + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-        $$('a', box).forEach((a, i) => a.classList.toggle('on', i === active));
+        active = e.key === 'ArrowDown' ? (active + 1) % items.length
+          : active <= 0 ? items.length - 1 : active - 1;
+        $$('a', box).forEach((a, i) => {
+          a.classList.toggle('on', i === active);
+          a.setAttribute('aria-selected', String(i === active));
+          if (i === active) {
+            input.setAttribute('aria-activedescendant', a.id);
+            a.scrollIntoView({block: 'nearest'});
+          }
+        });
       } else if (e.key === 'Enter' && active >= 0) {
         e.preventDefault(); location.href = urlOf(items[active]);
-      } else if (e.key === 'Escape') { box.classList.remove('open'); }
+      }
     });
-    document.addEventListener('click', (e) => { if (!form.contains(e.target)) box.classList.remove('open'); });
+    document.addEventListener('click', (e) => { if (!form.contains(e.target)) reset(); });
+    form.addEventListener('focusout', e => { if (e.relatedTarget && !form.contains(e.relatedTarget)) reset(); });
     form.addEventListener('submit', (e) => {
+      input.value = input.value.trim();
       if (!input.value.includes('#')) {
         e.preventDefault();
-        const champ = items.find((x) => x.slug);
-        if (champ) { location.href = urlOf(champ); return; }
-        input.setCustomValidity('Use a Riot ID (Name#TAG, the tag is under your name in the client) or a champion name');
+        lookup(true);
+      } else if (!/^[^#]+#[^#]+$/.test(input.value) || input.value.split('#').some(x => !x.trim())) {
+        e.preventDefault();
+        reset();
+        input.setCustomValidity('Enter both parts of your Riot ID, for example Faker#KR1.');
         input.reportValidity();
-        setTimeout(() => input.setCustomValidity(''), 2500);
       }
+    });
+  }
+
+  // Link each ranked play to both chart layouts. Keep a selection across resizes.
+  for (const card of $$('.hero-card')) {
+    const buttons = $$('[data-moment]', card);
+    if (!buttons.length) continue;
+    const readout = $('.moment-readout', card);
+    const result = $('.wp-sub', card);
+    let selected = null;
+    function highlight(n) {
+      const change = buttons.find(b => b.dataset.moment === n)?.dataset.change;
+      readout.textContent = change || '';
+      result.hidden = Boolean(change);
+      for (const dot of $$('[data-dot]', card)) dot.classList.toggle('picked', dot.dataset.dot === n);
+      for (const button of buttons) {
+        button.classList.toggle('picked', button.dataset.moment === n);
+        button.setAttribute('aria-pressed', String(button.dataset.moment === selected));
+      }
+    }
+    for (const button of buttons) {
+      const n = button.dataset.moment;
+      button.addEventListener('pointerenter', e => { if (e.pointerType === 'mouse') highlight(n); });
+      button.addEventListener('pointerleave', () => highlight(selected));
+      button.addEventListener('focus', () => highlight(n));
+      button.addEventListener('blur', () => highlight(selected));
+      button.addEventListener('click', () => {
+        selected = selected === n ? null : n;
+        highlight(selected);
+      });
+    }
+    card.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { selected = null; highlight(null); }
     });
   }
 
@@ -201,17 +344,28 @@
 
   // -- match rows: expand, inner tabs, more ------------------------------------------------
   document.addEventListener('click', async (e) => {
-    const exp = e.target.closest('.m-expand');
+    const retry = e.target.closest('[data-game-retry]');
+    const exp = retry ? $('.m-expand',retry.closest('.match')) : e.target.closest('.m-expand');
     if (exp) {
       const match = exp.closest('.match'), detail = $('.m-detail', match);
-      match.classList.toggle('open');
-      if (match.classList.contains('open') && !detail.dataset.loaded) {
-        detail.innerHTML = '<div class="empty"><span class="spinner"></span></div>';
-        try {
-          const r = await fetch(exp.dataset.detail);
-          detail.innerHTML = r.ok ? await r.text() : '<div class="empty">Could not load this game.</div>';
-          detail.dataset.loaded = '1';
-        } catch { detail.innerHTML = '<div class="empty">Could not load this game.</div>'; }
+      const expanded = retry || match.classList.toggle('open');
+      exp.setAttribute('aria-expanded', String(Boolean(expanded)));
+      exp.setAttribute('aria-label', expanded ? 'Hide the full game' : 'Show the full game');
+      if (!expanded || detail.dataset.loaded || detail.hasAttribute('aria-busy')) return;
+      if (retry) exp.focus({preventScroll:true});
+      detail.setAttribute('aria-busy','true');
+      detail.innerHTML = '<div class="empty" role="status">Loading match details...</div>';
+      try {
+        const r = await fetch(exp.dataset.detail, {signal: AbortSignal.timeout(15000)});
+        if (!r.ok) throw new Error();
+        const html = await r.text();
+        if (!html.trim()) throw new Error();
+        detail.innerHTML = html;
+        detail.dataset.loaded = '1';
+      } catch {
+        detail.innerHTML = '<div class="empty"><p role="alert">Could not load this game. Your match history is still here.</p><button class="btn" type="button" data-game-retry>Try again</button></div>';
+      } finally {
+        detail.removeAttribute('aria-busy');
       }
       return;
     }
@@ -219,7 +373,7 @@
     if (go) {                                   // a link inside a pane to another tab of the same game
       const root = go.closest('.m-detail, .detail-root');
       const btn = $$('.d-tabs button', root).find((b) => b.dataset.pane === go.dataset.gotoPane);
-      if (btn) { btn.click(); btn.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+      if (btn) { btn.click(); btn.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' }); }
       return;
     }
     const tab = e.target.closest('.d-tabs button');
@@ -234,37 +388,138 @@
     const more = e.target.closest('[data-more]');
     if (more) {
       more.disabled = true;
+      more.textContent = 'Load older games';
       const offset = Number(more.dataset.offset);
       try {
         const days = $$('#match-list .day-group');
         const lastDay = days.length ? days[days.length - 1].dataset.day : '';
         const r = await fetch(`${more.dataset.more}&offset=${offset}&after_day=${encodeURIComponent(lastDay)}`);
+        if (!r.ok) throw new Error();
         const html = await r.text();
         $('#match-list').insertAdjacentHTML('beforeend', html);
         const added = (html.match(/class="match /g) || []).length;
         more.dataset.offset = offset + added;
         if (added < 20) more.remove(); else more.disabled = false;
-      } catch { more.disabled = false; }
+      } catch {
+        more.disabled = false;
+        more.textContent = 'Could not load more games. Try again';
+      }
     }
   });
 
-  // -- tooltips ----------------------------------------------------------------------------
-  const tip = document.createElement('div'); tip.id = 'tip'; document.body.append(tip);
-  document.addEventListener('mouseover', (e) => {
-    const t = e.target.closest('[data-tip]');
-    if (!t) { tip.style.display = 'none'; return; }
-    const [title, ...rest] = t.dataset.tip.split('\n');
-    tip.innerHTML = `<b>${esc(title)}</b>${rest.length ? `<span>${esc(rest.join(' '))}</span>` : ''}`;
+  // Match fragments are loaded after page startup. Scope each disclosure to one player.
+  function toggleHonour(button, open) {
+    const group = button.closest('.match-honours');
+    for (const other of $$('.match-honour', group)) {
+      other.setAttribute('aria-expanded', String(open && other === button));
+    }
+    const reason = $('.honour-reason', group);
+    reason.hidden = !open;
+    reason.textContent = open ? button.dataset.reason : '';
+  }
+  document.addEventListener('click', e => {
+    const award = e.target.closest('.score-award');
+    if (award) {
+      const dialog = document.createElement('dialog');
+      dialog.className = 'award-dialog';
+      dialog.setAttribute('aria-label', 'Match award');
+      const title = document.createElement('h3');
+      title.textContent = award.dataset.award + ' \u00b7 ' + award.dataset.score + '/10';
+      const note = document.createElement('p');
+      note.textContent = 'Highest match performance score on the ' +
+        (award.dataset.award === 'MVP' ? 'winning' : 'losing') +
+        ' team. The score compares KDA, kill participation, deaths, and damage, gold, farm and vision per minute across all ten players. Ties go to the lower participant ID.';
+      const close = document.createElement('button');
+      close.className = 'btn';
+      close.textContent = 'Close';
+      close.addEventListener('click', () => dialog.close());
+      dialog.addEventListener('close', () => { dialog.remove(); award.focus(); }, {once:true});
+      dialog.append(title, note, close);
+      document.body.append(dialog);
+      dialog.showModal();
+      return;
+    }
+    const button = e.target.closest('.match-honour');
+    if (button) toggleHonour(button, button.getAttribute('aria-expanded') !== 'true');
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && e.target.matches('.match-honour')) toggleHonour(e.target, false);
+  });
+
+  // -- tooltips for both server-rendered and newly inserted game rows
+  const tip = document.createElement('div');
+  tip.id = 'tip';
+  tip.setAttribute('role','tooltip');
+  document.body.append(tip);
+  let owner, previousDescription;
+  function dismissTip() {
+    if (!owner) return;
+    if (previousDescription === null) owner.removeAttribute('aria-describedby');
+    else owner.setAttribute('aria-describedby', previousDescription);
+    owner = null;
+    tip.style.display = 'none';
+  }
+  function revealTip(el) {
+    if (!el?.dataset.tip) return dismissTip();
+    if (owner === el) return;
+    dismissTip();
+    owner = el;
+    previousDescription = el.getAttribute('aria-describedby');
+    el.setAttribute('aria-describedby', [previousDescription,'tip'].filter(Boolean).join(' '));
+    const [title,...body] = el.dataset.tip.split('\n');
+    tip.innerHTML = '<b>'+esc(title)+'</b><span>'+esc(body.join(' '))+'</span>';
     tip.style.display = 'block';
+    const r = el.getBoundingClientRect();
+    const x = r.left + (r.width-tip.offsetWidth)/2;
+    const y = r.bottom + 8 + tip.offsetHeight <= innerHeight-8 ? r.bottom+8 : r.top-tip.offsetHeight-8;
+    tip.style.left = Math.max(8,Math.min(innerWidth-tip.offsetWidth-8,x))+'px';
+    tip.style.top = Math.max(8,y)+'px';
+  }
+  // Keep the tooltip available for every metric, including loaded match details.
+  const metricSelector = '[data-tip]';
+  function fallbackIcon(img) {
+    if (!img.matches('.m-champ .portrait img, .slot img, .m-comp img')) return;
+    const label = document.createElement('span');
+    label.className = 'missing-icon';
+    label.setAttribute('role','img');
+    label.setAttribute('aria-label',img.alt || 'Unavailable icon');
+    label.textContent = img.alt?.trim().slice(0,2) || '?';
+    img.replaceWith(label);
+  }
+  document.addEventListener('error', e => {
+    if (e.target instanceof HTMLImageElement) fallbackIcon(e.target);
+  },true);
+  for (const img of document.querySelectorAll('.m-champ .portrait img, .slot img, .m-comp img')) {
+    if (img.complete && !img.naturalWidth) fallbackIcon(img);
+  }
+  function prepareMetrics(root) {
+    if (root.nodeType !== 1 || root === tip) return;
+    for (const el of [ ...(root.matches(metricSelector) ? [root] : []), ...root.querySelectorAll(metricSelector)]) {
+      if (!el.closest('a[href],button,summary,select,input,textarea,[tabindex]') &&
+          !el.querySelector('a[href],button,summary,[tabindex]')) el.tabIndex = 0;
+    }
+  }
+  prepareMetrics(document.body);
+  new MutationObserver(records => {
+    if (owner && !owner.isConnected) dismissTip();
+    for (const record of records) record.addedNodes.forEach(prepareMetrics);
+  }).observe(document.body,{childList:true,subtree:true});
+  document.addEventListener('pointerover', e => {
+    if (e.pointerType === 'mouse') revealTip(e.target.closest('[data-tip]'));
   });
-  document.addEventListener('mousemove', (e) => {
-    if (tip.style.display !== 'block') return;
-    const w = tip.offsetWidth, h = tip.offsetHeight;
-    let x = e.clientX + 14, y = e.clientY + 16;
-    if (x + w > innerWidth - 8) x = e.clientX - w - 14;
-    if (y + h > innerHeight - 8) y = e.clientY - h - 14;
-    tip.style.left = x + 'px'; tip.style.top = y + 'px';
+  document.addEventListener('pointerout', e => {
+    if (owner && !owner.contains(e.relatedTarget) && e.pointerType === 'mouse') dismissTip();
   });
+  document.addEventListener('focusin', e => revealTip(e.target.closest('[data-tip]')));
+  document.addEventListener('focusout', dismissTip);
+  document.addEventListener('click', e => {
+    const el = e.target.closest('[data-tip]');
+    if (!el || el.closest('a,button')) dismissTip();
+    else revealTip(el);
+  });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') dismissTip(); });
+  window.addEventListener('scroll',dismissTip,true);
+  window.addEventListener('resize',dismissTip);
 
   // -- sortable tables and quick filter ----------------------------------------------------
   for (const th of $$('table.data th[data-sort]')) {
@@ -289,7 +544,10 @@
   for (const input of $$('input[data-filter]')) {
     input.addEventListener('input', () => {
       const q = input.value.trim().toLowerCase();
-      for (const tr of $$(input.dataset.filter)) tr.hidden = q && !tr.dataset.name.includes(q);
+      const matches = $$(input.dataset.filter);
+      for (const tr of matches) tr.hidden = !!q && !tr.dataset.name.includes(q);
+      const empty = input.closest('.panel')?.querySelector('[data-no-champions]');
+      if (empty) empty.hidden = matches.some(tr => !tr.hidden);
       for (const row of $$('.tier-row')) row.hidden = !$$('.tile', row).some((t) => !t.hidden);
     });
   }
@@ -710,6 +968,83 @@
 
   // -- keyboard: j/k move through the match history, Enter opens a game, g its page, ? help --
   let cursor = -1;
+  const historyTools = $('.history-tools');
+  const matchList = $('#match-list');
+  if (historyTools && matchList) {
+    const [result, award, role] = $$('select', historyTools);
+    const reset = $('button', historyTools);
+    const preferences = store.get('rw-history-v1', {}) || {};
+    const restore = (field, value) => {
+      if ([...field.options].some(o => o.value === value)) field.value = value;
+    };
+    restore(role, preferences.role);
+    restore(result, preferences.result);
+    function saveFilters() {
+      store.set('rw-history-v1', {role: role.value, result: result.value, award: award.value});
+    }
+    const output = $('output', historyTools);
+    function applyHistory() {
+      cursor = -1;
+      const filtering = !!(result.value || award.value || role.value);
+      let shown = 0, total = 0;
+      const days = new Map();
+      for (const group of $$('.day-group', matchList)) {
+        if (!days.has(group.dataset.day)) days.set(group.dataset.day, []);
+        days.get(group.dataset.day).push(group);
+        for (const game of $$('article.match', group)) {
+          game.classList.remove('kb');
+          game.hidden = !!((result.value && result.value !== game.dataset.outcome) ||
+            (role.value && role.value !== game.dataset.role) ||
+            (award.value && !game.dataset.awards.split('|').includes(award.value)));
+          if (!game.hidden) shown++;
+          total++;
+        }
+      }
+      for (const groups of days.values()) {
+        const matches = groups.flatMap(group => $$('article.match:not([hidden])', group));
+        const visible = matches.length > 0;
+        const wins = matches.filter(game => game.dataset.outcome === 'win').length;
+        const losses = matches.filter(game => game.dataset.outcome === 'loss').length;
+        groups.forEach((group, i) => {
+          group.hidden = !visible || (i > 0 && !$('article.match:not([hidden])', group));
+          const summary = $('.day-sum', group);
+          if (summary) {
+            const count = document.createTextNode(`${matches.length} ${matches.length === 1 ? 'game' : 'games'} \u00b7 `);
+            const w = document.createElement('span'), l = document.createElement('span');
+            w.className = 'win-text';
+            l.className = 'loss-text';
+            w.textContent = wins + 'W';
+            l.textContent = losses + 'L';
+            summary.replaceChildren(count, w, ' ', l);
+          }
+        });
+      }
+      reset.disabled = !filtering;
+      output.textContent = shown ? `${shown} of ${total} loaded games` : 'No matches in loaded games. Reset filters or load older games.';
+    }
+    function refreshHistory() {
+      const awards = new Map();
+      for (const g of $$('article.match', matchList)) {
+        for (const label of g.dataset.awards.split('|')) {
+          if (label && !label.startsWith('Team #')) awards.set(label, (awards.get(label) || 0) + 1);
+        }
+      }
+      const value = award.value;
+      award.replaceChildren(new Option('All awards', ''));
+      for (const [label, count] of [...awards].sort((a,b) => b[1]-a[1] || a[0].localeCompare(b[0]))) {
+        award.add(new Option(`${label} (${count})`, label));
+      }
+      award.value = value;
+      applyHistory();
+    }
+    historyTools.hidden = false;
+    historyTools.addEventListener('change', () => { saveFilters(); applyHistory(); });
+    reset.addEventListener('click', () => { role.value = result.value = award.value = ''; saveFilters(); applyHistory(); });
+    new MutationObserver(refreshHistory).observe(matchList, { childList: true });
+    refreshHistory();
+    restore(award, preferences.award);
+    applyHistory();
+  }
   const typing = (el) => el && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName));
   const helpBox = () => {
     let box = $('#keys-help');
@@ -729,15 +1064,15 @@
     return box;
   };
   document.addEventListener('keydown', (e) => {
-    if (typing(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target.closest('.match-honours, .rs, .history-tools') || (e.key === 'Enter' && e.target.closest('button, a')) || typing(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === '?') { helpBox().classList.toggle('open'); return; }
     if (e.key === 'Escape') { $('#keys-help')?.classList.remove('open'); return; }
-    const games = $$('#match-list .match');
+    const games = $$('#match-list .match:not([hidden])');
     if (!games.length) return;
     if (e.key === 'j' || e.key === 'k') {
       cursor = Math.max(0, Math.min(games.length - 1, cursor + (e.key === 'j' ? 1 : -1)));
       games.forEach((g, i) => g.classList.toggle('kb', i === cursor));
-      games[cursor].scrollIntoView({ block: 'center', behavior: 'smooth' });
+      games[cursor].scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
       e.preventDefault();
     } else if (e.key === 'Enter' && cursor >= 0 && games[cursor]) {
       $('.m-expand', games[cursor])?.click();
@@ -814,3 +1149,84 @@
     });
   }
 })();
+
+document.querySelectorAll('.rs-series').forEach(panel => {
+  const plot = panel.querySelector('.rs-plot');
+  const buttons = Array.from(plot.querySelectorAll('button'));
+  const output = panel.querySelector('output');
+  const pin = panel.querySelector('.rs-pin');
+  const review = panel.querySelector('.rs-review');
+  const compare = panel.querySelector('.rs-compare');
+  let selected, pinned;
+  function renderComparison() {
+    pin.disabled = !selected;
+    pin.setAttribute('aria-pressed', String(!!pinned));
+    pin.textContent = pinned ? 'End comparison' : 'Compare games';
+    compare.hidden = !pinned;
+    compare.replaceChildren();
+    if (!pinned) return;
+    if (selected === pinned) {
+      compare.textContent = 'Select another bar to compare with this game.';
+      return;
+    }
+    const a = JSON.parse(pinned.dataset.stats), b = JSON.parse(selected.dataset.stats);
+    const table = document.createElement('table');
+    table.createCaption().textContent = pinned.getAttribute('aria-label') + ' vs. ' + selected.getAttribute('aria-label');
+    const add = (row, type, value) => {
+      const cell = document.createElement(type);
+      cell.textContent = value;
+      row.append(cell);
+    };
+    const head = table.createTHead().insertRow();
+    for (const name of ['Per game', 'Pinned', 'Selected']) add(head, 'th', name);
+    const body = table.createTBody();
+    for (const name of Object.keys(a)) {
+      if (a[name] == null && b[name] == null) continue;
+      const row = body.insertRow();
+      add(row, 'th', name);
+      for (const stats of [a,b]) add(row, 'td', stats[name] == null ? '-' :
+        stats[name] + (name === 'Kill participation' ? '%' : ''));
+    }
+    compare.append(table);
+    if (pinned.dataset.role !== selected.dataset.role)
+      compare.append('Different roles. Compare these numbers with care.');
+  }
+  pin.addEventListener('click', () => {
+    if (pinned) pinned.classList.remove('rs-pinned');
+    pinned = pinned ? null : selected;
+    pinned?.classList.add('rs-pinned');
+    renderComparison();
+  });
+  function choose(current) {
+    selected = current;
+    if (pinned?.hidden || !current) {
+      pinned?.classList.remove('rs-pinned');
+      pinned = null;
+    }
+    review.hidden = !current?.dataset.game;
+    if (review.hidden) review.removeAttribute('href');
+    else review.href = current.dataset.game;
+    renderComparison();
+    for (const button of buttons) button.setAttribute('aria-pressed', String(button === current));
+    panel.querySelector('.rs-breakdown').textContent = current?.dataset.breakdown || '';
+    output.textContent = current?.getAttribute('aria-label') || 'No rated games in this period.';
+  }
+  for (const button of buttons) button.addEventListener('click', () => choose(button));
+  function filter() {
+    const range = panel.querySelector('select').value;
+    for (const b of buttons) b.hidden = range !== 'all' && Number(b.dataset.age) >= Number(range);
+    choose(buttons.filter(b => !b.hidden).at(-1));
+    plot.scrollLeft = plot.scrollWidth;
+  }
+  panel.querySelector('select').addEventListener('change', filter);
+  filter();
+});
+
+document.querySelectorAll('.perf-expand').forEach(button => {
+  button.addEventListener('click', () => {
+    const row = document.getElementById(button.getAttribute('aria-controls'));
+    if (!row) return;
+    row.hidden = !row.hidden;
+    button.setAttribute('aria-expanded', String(!row.hidden));
+  });
+});

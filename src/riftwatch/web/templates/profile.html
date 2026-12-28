@@ -71,6 +71,9 @@
       <nav class="seg" aria-label="Player sections">
         <a href="?tab=overview" class="{{ 'on' if tab == 'overview' }}">{{ icon('history') }} Timeline</a>
         <a href="?tab=champions" class="{{ 'on' if tab == 'champions' }}">{{ icon('sword') }} Champions</a>
+        {% for key, label in [('performance','Performance'),('progress','Progress')] %}
+        <a href="?tab={{ key }}"{% if tab == key %} class="on" aria-current="page"{% endif %}>{{ label }}</a>
+        {% endfor %}
         <a href="?tab=coach" class="{{ 'on' if tab == 'coach' }}">{{ icon('brain') }} AI Coach</a>
         <a href="?tab=live" class="{{ 'on' if tab == 'live' }}">{{ icon('live') }} Live game</a>
       </nav>
@@ -101,6 +104,8 @@
     </div>
   </div>
 
+{% elif tab in ('performance','progress') %}
+  {% include "_performance.html" %}
 {% elif tab == 'overview' %}
   {% if riftscore %}{% include "_riftscore.html" %}{% endif %}
   <div class="profile-grid" style="padding-top:20px">
@@ -149,6 +154,7 @@
         </div>
       </div>
       {% endif %}
+
       {% include "_plan.html" %}
       {% if rank_json %}
       <div class="panel rankprog" data-rank="{{ rank_json }}">
@@ -221,12 +227,13 @@
       </div>
       {% endif %}
       <div class="panel deathmap" data-deathmap="/api/players/{{ region }}/{{ profile_base.rsplit('/', 1)[1] }}/deathmap">
-        <div class="panel-head"><span>Where you die</span>
+        <div class="panel-head"><span>Kills and deaths by area</span>
           <nav class="seg" data-dm="filter"><button type="button" class="on" data-v="death">Deaths</button><button type="button" data-v="kill">Kills</button><button type="button" data-v="all">Both</button></nav>
           <nav class="seg" data-dm="phase"><button type="button" class="on" data-v="all">Whole game</button><button type="button" data-v="early">0-14</button><button type="button" data-v="mid">15-24</button><button type="button" data-v="late">25+</button></nav>
         </div>
         <div class="dm-body"><div class="empty"><span class="spinner"></span></div></div>
       </div>
+      {% if rows %}{% include "_history_filters.html" %}{% endif %}
       <div id="match-list">
         {% include "_match_rows.html" %}
       </div>
@@ -301,13 +308,13 @@
       {% endif %}
       {% if friends %}
       <div class="panel">
-        <div class="panel-head"><span>Duo partners</span><span class="muted small">last 60 games</span></div>
+        <div class="panel-head"><span>Frequent teammates</span><span class="muted small">last 60 solo games</span></div>
         <div class="panel-body" style="padding-top:6px;padding-bottom:6px">
           <table class="mini-table">
           {% for f in friends %}
             <tr>
               <td>{% if f.url %}<a href="{{ f.url }}"><b>{{ f.name }}</b> <span class="muted">#{{ f.tag }}</span></a>{% else %}<b>{{ f.name }}</b>{% endif %}</td>
-              <td class="r">{{ f.games }} games</td>
+              <td class="r">{{ f.games }} games{% if f.diff is defined and f.diff is not none %}<br><span class="muted small">{{ '%+d'|format(f.diff) }} pp vs games without them</span>{% endif %}</td>
               <td class="r">{{ f.wins }}W {{ f.losses }}L <b>{{ wr(f.win_rate) }}</b></td>
             </tr>
           {% endfor %}
@@ -384,7 +391,9 @@
       </tbody>
     </table>
     </div>
-    {% else %}<div class="empty"><h3>No games this season in this queue</h3></div>{% endif %}
+    {% else %}<div class="empty"><h3>No games this season in this queue</h3>
+      <p>Choose another queue to see champion stats, or check your recent games.</p>
+      <a class="btn" href="?tab=overview">View match history</a></div>{% endif %}
   </div>
 
 {% elif tab == 'coach' %}

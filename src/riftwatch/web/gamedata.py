@@ -11,11 +11,13 @@ from __future__ import annotations
 import html
 import re
 import threading
+import logging
 from dataclasses import dataclass, field
 from typing import Any
 
 from riftwatch.riot.ddragon import DDRAGON, DataDragon
 
+REFRESH_SECONDS = 600
 FALLBACK_VERSION = "16.22.1"
 CDRAGON = "https://raw.communitydragon.org/latest/plugins"
 TIERS = ("IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND", "MASTER",
@@ -92,17 +94,22 @@ class GameData:
             if self.loaded:
                 return self
             try:
-                self.version = self.dd.versions()[0]
+                newest = self.dd.versions()[0]
             except Exception:
-                cached = sorted((p.name for p in self.dd.cache_dir.glob("*")
-                                 if (p / "champion.json").exists()),
-                                key=lambda v: [int(x) for x in v.split(".") if x.isdigit()])
-                self.version = cached[-1] if cached else FALLBACK_VERSION
-            try:
-                self._load_all()
-            except Exception:
-                pass                            # offline with no cache: names fall back
-            self.loaded = True
+                newest = None
+            cached = sorted((p.name for p in self.dd.cache_dir.glob("*")
+                             if re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", p.name)
+                             and all((p / f).is_file() for f in FILES)),
+                            key=version_key, reverse=True)
+            for version in sorted(set(cached + ([newest] if newest else [])), key=version_key, reverse=True):
+                try:
+                    candidate = complete(self.dd, version)
+                except Exception:
+                    continue
+                for field_name in ("version", "champions", "by_slug", "items", "spells", "styles", "runes"):
+                    setattr(self, field_name, getattr(candidate, field_name))
+                self.loaded = True
+                break
         return self
 
     def _json(self, name: str, path: str) -> Any:
@@ -209,12 +216,63 @@ class GameData:
                 f"positions/icon-position-{p}.png")
 
 
+FILES = ("champion.json", "item.json", "summoner.json", "runesReforged.json")
 _shared: GameData | None = None
+_swap = threading.Lock()
+
+
+def version_key(v):
+    return tuple(map(int, v.split(".")))
+
+
+def complete(dd, version):
+    candidate = GameData(dd)
+    candidate.version = version
+    try:
+        candidate._load_all()
+        if not all((candidate.champions, candidate.items, candidate.spells, candidate.styles, candidate.runes)):
+            raise ValueError("Incomplete game data")
+    except (ValueError, TypeError, AttributeError, KeyError, IndexError):
+        # A malformed success response must not poison the next refresh.
+        dd.retry_files.update((version, name) for name in FILES)
+        raise
+    candidate.loaded = True
+    return candidate
 
 
 def shared() -> GameData:
-    """One GameData per process, loaded on first use."""
+    """Readers keep the snapshot they started with until their request finishes."""
     global _shared
     if _shared is None:
-        _shared = GameData()
-    return _shared.load()
+        with _swap:
+            if _shared is None:
+                _shared = GameData().load()
+    return _shared
+
+
+def refresh() -> bool:
+    """Called off the request path. Never replace a working build with a partial one."""
+    global _shared
+    current = shared()
+    with _swap:
+        try:
+            version = current.dd.versions(refresh=True)[0]
+            if _shared.loaded and version_key(version) <= version_key(_shared.version):
+                return False
+            candidate = complete(current.dd, version)
+        except Exception as exc:
+            logging.getLogger(__name__).warning("Data Dragon update deferred (%s)", type(exc).__name__)
+            return False
+        _shared = candidate
+        logging.getLogger(__name__).info("Data Dragon updated to %s", version)
+        return True
+
+
+def stats_patch(selection, known):
+    """Follow the newest patch with ranked matches unless a visitor pins a filter."""
+    if selection == "all":
+        return None
+    if selection in known:
+        return selection
+    return max((p for p, n in known.items() if n and re.fullmatch(r"[0-9]+[.][0-9]+", p)),
+               key=version_key, default=None)

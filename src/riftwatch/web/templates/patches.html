@@ -6,6 +6,7 @@
 <div class="container">
   <div class="page-title">
     <h1>Patch notes, and what they moved</h1>
+    {% if gd.loaded %}<p>Game data &middot; Patch {{ gd.version.rsplit('.', 1)[0]|patchname }} &middot; <a href="https://www.leagueoflegends.com/en-us/news/tags/patch-notes/">Official Riot patch notes</a></p>{% endif %}
     <p>Champion and item changes from Riot's notes{{ ' (updated ' ~ updated ~ ')' if updated }}, with each champion's tier on the board before and after RiftWatch accounts for them. A buff is worth {{ shift|round|int }} win-rate point and a nerf takes one away, for games played before the change; previews count {{ (preview_weight * 100)|round|int }}%; an item change counts in proportion to how often a champion buys the item.</p>
   </div>
   {% for p in patches %}

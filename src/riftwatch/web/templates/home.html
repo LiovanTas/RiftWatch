@@ -14,29 +14,58 @@
   <text class="side b" x="6" y="{{ g.top + 12 }}">Blue ahead</text>
   <text class="side r" x="6" y="{{ g.bottom - 6 }}">Red ahead</text>
   {% for t in g.ticks %}<text class="tick" x="{{ t.x }}" y="{{ g.height - 6 }}" text-anchor="{{ 'start' if loop.first else 'middle' }}">{{ t.label }}</text>{% endfor %}
-  {% for d in g.dots %}<g class="mk"><circle cx="{{ d.cx }}" cy="{{ d.cy }}" r="11"/><text x="{{ d.cx }}" y="{{ d.cy }}">{{ d.n }}</text></g>{% endfor %}
+  {% for d in g.dots %}<g class="mk" data-dot="{{ d.n }}"><line x1="{{ d.cx }}" x2="{{ d.cx }}" y1="{{ g.top }}" y2="{{ g.bottom }}"/><circle cx="{{ d.cx }}" cy="{{ d.cy }}" r="11"/><text x="{{ d.cx }}" y="{{ d.cy }}">{{ d.n }}</text></g>{% endfor %}
 </svg>
 {%- endmacro %}
 {% block content %}
-<section class="hero">
+<section class="hero{{ " solo-search" if error }}">
   <div class="container">
-    <div>
+    <div class="lookup">
       <h1>See the plays that <em>decided</em> your game.</h1>
-      <p class="lead">Look up any Riot ID. RiftWatch finds the moments that moved your chance to win, scores every minute against players at your rank, and coaches you only with numbers it can show.</p>
+      <p class="lead">Find the fight that turned your game. Compare your gold, farm and vision minute by minute with players in your role and rank.</p>
       {{ search_form(regions, 'auto', big=True) }}
       {% if error %}<p class="err">{{ error }}</p>{% endif %}
-      <p class="proof">{{ '{:,}'.format(stats.games) }} games analysed &middot; {{ '{:,}'.format(stats.players) }} players seen &middot; patch {{ stats.patch }} &middot; <a href="/about">how it works</a></p>
+      <div class="search-guide">
+        <span>Riot ID or champion name</span>
+        <a href="/champions">Browse champions</a>
+      </div>
       <div class="chips" id="recent-chips"></div>
+      {% if not error %}
+      <p class="proof"><span><b>{{ '{:,}'.format(stats.games) }}</b> games analysed</span>
+        <span><b>{{ '{:,}'.format(stats.players) }}</b> players seen</span>
+        {% if stats.patch %}<a href="/patches">Patch {{ stats.patch|patchname }}</a>{% endif %}
+      </p>
+      {% endif %}
     </div>
     {% if feature %}
     <figure class="wp-card hero-card">
-      <div class="wp-top"><h2>The biggest swing in recent ranked games</h2><a href="/games/{{ feature.match_id }}">Open the game &rarr;</a></div>
-      <p class="wp-sub">Blue's chance to win, from the first minute to the last{% if feature.winner %}. {{ feature.winner }} won after {{ feature.minutes }} minutes{% endif %}.</p>
+      <figcaption>
+        <div class="wp-top"><h2>Biggest ranked swing</h2><a href="/games/{{ feature.match_id }}">Open game &rarr;</a></div>
+        <p class="wp-sub">Blue win chance{% if feature.winner %} &middot; <b class="{{ 'blue-result' if feature.winner == 'Blue' else 'red-result' }}">{{ feature.winner }} victory</b> in {{ feature.minutes }} min{% endif %}</p>
+      </figcaption>
+      <output class="moment-readout" aria-live="polite"></output>
       {{ wp_svg(feature.wide, 'wide') }}
       {{ wp_svg(feature.narrow, 'narrow') }}
       <ol class="wp-moments" aria-label="The three biggest moments, in Swing points of win chance">
-        {% for m in feature.marks %}<li class="{{ m.side }}"><span class="k">{{ m.n }}</span>{% if m.icon %}<img src="{{ m.icon }}" alt="" loading="lazy">{% else %}<span></span>{% endif %}<span class="t"><b>{{ m.text }}</b><span>{{ m.clock }} &middot; {{ m.player }}{% if m.champion %} on {{ m.champion }}{% endif %}</span></span><span class="d" data-tip="Swing&#10;points of win chance this moment moved, credited to the player who made it">+{{ m.swing }}</span></li>{% endfor %}
+        {% for m in feature.marks %}
+        <li class="{{ m.side }}">
+          <button type="button" data-moment="{{ m.n }}" aria-pressed="false"
+                  {% if m.before is number and m.after is number %}data-change="{{ m.clock }} &middot; Blue win chance {{ m.before|round|int }}% to {{ m.after|round|int }}%"{% endif %}>
+            <span class="k">{{ m.n }}</span>
+            {% if m.icon %}<img src="{{ m.icon }}" alt="" width="32" height="32">{% else %}<span></span>{% endif %}
+            <span class="t"><b>{{ m.text }}</b><span>{{ m.player }}{% if m.champion %} on {{ m.champion }}{% endif %}</span></span>
+            <span class="moment-time">{{ m.clock }}</span>
+            <span class="d" data-tip="Swing&#10;points of win chance this moment moved, credited to the player who made it">+{{ m.swing }}<small> pts</small></span>
+          </button>
+        </li>
+        {% endfor %}
       </ol>
+    </figure>
+    {% elif not error %}
+    <figure class="wp-card hero-card">
+      <figcaption class="wp-top"><h2>Example match</h2><a href="/lol-match-review">Review the fight &rarr;</a></figcaption>
+      <p class="wp-sub">Blue win chance during a Baron fight</p>
+      {% include "_win_review.html" %}
     </figure>
     {% endif %}
   </div>
@@ -44,8 +73,9 @@
 <div class="container">
 
   {% if top_champions %}
-  <div class="section-title"><h2>Climbing the meta</h2><a href="/champions">full tier board &rarr;</a></div>
+  <div class="meta-head"><h2>Climbing the meta{% if stats.meta_patch %} &middot; {{ stats.meta_patch|patchname }}{% endif %}</h2><a href="/champions">Full tier board &rarr;</a>
   <div class="seg meta-tabs" role="group" aria-label="Role">{% for r, label in [('', 'All'), ('TOP', 'Top'), ('JUNGLE', 'Jungle'), ('MIDDLE', 'Mid'), ('BOTTOM', 'Bot'), ('UTILITY', 'Support')] %}<button type="button" class="{{ 'on' if not r }}" data-meta-role="{{ r }}" aria-pressed="{{ 'true' if not r else 'false' }}">{{ label }}</button>{% endfor %}</div>
+  </div>
   <div class="meta-strip">
     {% for c in top_champions %}
     <a class="meta-tile" data-role="{{ c.position }}" data-all="{{ 1 if c.in_all else 0 }}" data-rtop="{{ 1 if c.in_role else 0 }}"{{ " hidden" if not c.in_all }} href="/champions/{{ c.slug }}?role={{ c.position|lower }}">
@@ -83,4 +113,5 @@
   {% endif %}
 
 </div>
+<div class="container method-link"><a href="/about">How RiftWatch works &rarr;</a></div>
 {% endblock %}

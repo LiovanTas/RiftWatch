@@ -378,15 +378,17 @@ def played_with(conn: psycopg.Connection, puuid: str, region: str, games: int = 
     """Teammates in two or more of the player's last ``games`` games."""
     rows = conn.execute("""
         WITH mine AS (SELECT match_id, team_id, win FROM participant_builds
-                       WHERE puuid = %s ORDER BY game_start DESC LIMIT %s)
-        SELECT b.puuid, max(b.riot_name), max(b.riot_tag), count(*), sum(m.win::int)
+                       WHERE puuid = %s AND NOT remake AND queue_id=420 ORDER BY game_start DESC LIMIT %s)
+        SELECT b.puuid, max(b.riot_name), max(b.riot_tag), count(*), sum(m.win::int),
+               (SELECT count(*) FROM mine), (SELECT sum(win::int) FROM mine)
           FROM participant_builds b JOIN mine m ON b.match_id = m.match_id AND b.team_id = m.team_id
          WHERE b.puuid <> %s GROUP BY b.puuid HAVING count(*) >= 2
          ORDER BY count(*) DESC, sum(m.win::int) DESC LIMIT 8""", (puuid, games, puuid)).fetchall()
     return [{"name": name, "tag": tag, "games": n, "wins": w, "losses": n - w,
              "win_rate": round(100 * w / n),
+             "diff": round(100*(w/n - (wins-w)/(total-n))) if min(n,total-n) >= 5 else None,
              "url": f"/players/{region}/{path_id(name, tag)}" if name and tag else None}
-            for _, name, tag, n, w in rows]
+            for _, name, tag, n, w, total, wins in rows]
 
 
 # -- one game in full ---------------------------------------------------------------------
@@ -540,7 +542,7 @@ def win_chart(series: list[list[float]], end_s: float, marks: list[dict],
             my += step
         placed.append((mx, my))
         turn = m.get("turn")
-        dots += (f'<g class="mark{" turn" if turn else ""}" transform="translate({mx:.1f},{my:.1f})">'
+        dots += (f'<g class="mark{" turn" if turn else ""}" data-play-ms="{int(m["t"])}" transform="translate({mx:.1f},{my:.1f})">'
                  + ("<title>The turning point</title>" if turn else "")
                  + f'<circle r="{9.5 if turn else 8}"/><text y="3.5" text-anchor="middle">{m["n"]}</text></g>')
     return (f'<svg viewBox="0 0 {width} {height}" class="gold-chart win-chart" role="img" '
@@ -1180,3 +1182,24 @@ def event_log(timeline: dict | None, players: list[dict], gd: GameData, me_pid: 
             if text:
                 out.append({"t": ts, "text": text, "icon": icon, "mine": bool(mine)})
     return sorted(out, key=lambda e: e["t"])
+
+
+def review_example() -> dict:
+    """Illustrative game for the public guide. No player records or inference required."""
+    series = [[minute * 60, blue] for minute, blue in enumerate([
+        50, 50, 51, 48, 46, 47, 53, 54, 58, 57, 64, 59, 56, 48, 46, 47,
+        51, 55, 60, 61, 67, 65, 60, 62, 39, 37, 41, 35, 29, 31, 19, 12, 4,
+    ])]
+    series.insert(24, [1439, 62])
+    end = series[-1][0]
+    plays = [
+        {"clock": "13:00", "t": 780000, "text": "Red took the mid tower", "before": 56, "after": 48},
+        {"clock": "20:00", "t": 1200000, "text": "Blue won the dragon fight", "before": 61, "after": 67},
+        {"clock": "24:00", "t": 1440000, "text": "Red secured Baron", "before": 62, "after": 39, "turn": True},
+        {"clock": "30:00", "t": 1800000, "text": "Red broke the base", "before": 31, "after": 19},
+    ]
+    marks = [dict(play, n=i) for i, play in enumerate(plays, 1)]
+    return {"chart": win_chart(series, end, marks), "plays": plays,
+            "end_s": end, "data": json.dumps({"series": series, "end": end, "team": None}),
+            "turning": {"clock": "24:00", "t": 1440000, "text": "Red secured Baron",
+                        "winner": "Blue", "before": 62, "after": 39, "kind": "swing"}}

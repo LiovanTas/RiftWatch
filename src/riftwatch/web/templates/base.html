@@ -20,7 +20,9 @@
 {% block head %}{% endblock %}
 </head>
 <body class="{% block body_class %}{% endblock %}">
+<a class="skip-content" href="#page-start">Skip to content</a>
 {% include "_header.html" %}
+<div id="page-start" tabindex="-1"></div>
 {% block content %}{% endblock %}
 <nav class="tabbar" aria-label="Main">
   <a href="/" class="{{ 'on' if nav == 'home' }}">{{ icon('home') }}<span>Home</span></a>
@@ -32,7 +34,7 @@
 <footer class="site-footer">
   <div class="container">
     <div>
-      <a class="logo" href="/" style="font-size:16px">{{ logo() }}<span>rift<b>watch</b></span></a>
+      <a class="logo" href="/" style="font-size:16px">{{ logo() }}<span>Rift<b>Watch</b></span></a>
       <p>RiftWatch isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.</p>
     </div>
     <div class="links">
